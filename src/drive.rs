@@ -95,6 +95,26 @@ impl Drivetrain {
         m.right.brake();
     }
 
+    /// Measured left/right wheel surface speeds in m/s (for the Ramsete wheel loop).
+    /// `None` for a side whose motors couldn't be read.
+    pub fn wheel_speeds_mps(&self) -> (Option<f64>, Option<f64>) {
+        let m = self.motors.borrow();
+        let to_mps = |rpm: f64| rpm * config::WHEEL_MPS_PER_MOTOR_RPM;
+        (m.left.velocity_rpm().map(to_mps), m.right.velocity_rpm().map(to_mps))
+    }
+
+    /// Left and right average motor velocity in rpm at the cartridge output (for CALIB logging).
+    pub fn side_velocities_rpm(&self) -> (Option<f64>, Option<f64>) {
+        let m = self.motors.borrow();
+        (m.left.velocity_rpm(), m.right.velocity_rpm())
+    }
+
+    /// Left and right motor positions in motor degrees (for the track-width test).
+    pub fn side_positions_deg(&self) -> (Option<f64>, Option<f64>) {
+        let m = self.motors.borrow();
+        (m.left.position_deg(), m.right.position_deg())
+    }
+
     pub fn resync(&mut self) {
         let mut m = self.motors.borrow_mut();
         m.left.resync();

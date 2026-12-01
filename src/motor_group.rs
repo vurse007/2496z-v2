@@ -25,6 +25,8 @@ pub struct MotorGroup<const N: usize> {
 }
 
 impl<const N: usize> MotorGroup<N> {
+    const INV_N: f64 = 1.0 / N as f64;
+
     pub fn new(
         p: &mut DynamicPeripherals,
         ports: [MotorPort; N],
@@ -52,6 +54,26 @@ impl<const N: usize> MotorGroup<N> {
     /// because VEXos stops all motors on disable, so our cached targets may be stale.
     pub fn resync(&mut self) {
         self.force_write = true;
+    }
+
+    /// Average motor speed in rpm (at the cartridge output), over the motors that could be read.
+    /// This is VEXos's own filtered velocity estimate.
+    pub fn velocity_rpm(&self) -> Option<f64> {
+        let mut sum = 0.0;
+        let mut count = 0usize;
+        for m in &self.motors {
+            if let Ok(v) = m.velocity() {
+                sum += v;
+                count += 1;
+            }
+        }
+        // Runs every Ramsete tick: multiply by a compile-time 1/N when every motor answered
+        // (the normal case). Divide only if one is unplugged.
+        match count {
+            0 => None,
+            c if c == N => Some(sum * Self::INV_N),
+            c => Some(sum / c as f64),
+        }
     }
 
     fn command(&mut self, target: MotorControl) {

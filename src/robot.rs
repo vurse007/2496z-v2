@@ -6,8 +6,9 @@ use vexide::prelude::*;
 use crate::config::{self, LOOP_PERIOD};
 use crate::drive::Drivetrain;
 use crate::lift::Lift;
-use crate::localization::Localizer;
+use crate::localization::{Localizer, Pose};
 use crate::motor_group::MotorGroup;
+use crate::ramsete::{Follower, Move};
 use crate::telemetry;
 use crate::ticker::Ticker;
 
@@ -19,9 +20,10 @@ pub struct Robot {
     pub flipper: AdiDigitalOut,
     pub park: AdiDigitalOut,
     pub controller: Controller,
-    /// Handle to the background odometry task (it keeps running whether or not this is read).
-    #[expect(dead_code, reason = "auton motion stack; used again once autons come back")]
+    /// Handle to the background odometry task.
     pub loc: Localizer,
+    /// Ramsete trajectory follower (owns the trajectory buffer).
+    pub motion: Follower,
 }
 
 impl Robot {
@@ -47,7 +49,20 @@ impl Robot {
             park: AdiDigitalOut::new(adi_port(p, config::PARK_ADI_PORT)),
             controller,
             loc,
+            motion: Follower::new(),
         }
+    }
+
+    /// `TEST_MOVE`: the simple test auton.
+    async fn test_move(&mut self) {
+        // Track-width test: swap this in when the drivetrain changes.
+        // self.measure_track_width().await;
+
+        // Simple test auton: drive from the origin to (24, 48) facing 90 deg, then show the
+        // result on the controller.
+        self.loc.reset(Pose::ORIGIN);
+        let report = self.go(Move::to(24.0, 48.0, 90.0).precise()).await;
+        self.show_report(&report).await;
     }
 
     /// Re-send every motor command on the next write. Called on entering each competition mode.
@@ -62,8 +77,12 @@ impl Robot {
 impl Compete for Robot {
     async fn autonomous(&mut self) {
         println!("Autonomous!");
+        telemetry::resume();
         self.resync_outputs();
-        // No routines yet. They'll come back with the auton selector.
+        match config::AUTON.calib() {
+            Some(test) => self.run_calib(test).await,
+            None => self.test_move().await,
+        }
     }
 
     async fn driver(&mut self) {
@@ -80,9 +99,7 @@ impl Compete for Robot {
 
             // Lift. In v1 the R1 (claw) block ran last and overwrote the lift, so the effective
             // priority is R1 > L1 > L2. One write per loop instead of two.
-            if s.button_r1.is_pressed() {
-                self.lift.motors.set_voltage(config::LIFT_DOWN_WITH_CLAW_V);
-            } else if s.button_l1.is_pressed() {
+            if s.button_l1.is_pressed() {
                 self.lift.motors.set_voltage(config::LIFT_UP_V);
             } else if s.button_l2.is_pressed() {
                 self.lift.motors.set_voltage(config::LIFT_DOWN_V);

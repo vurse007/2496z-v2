@@ -7,9 +7,8 @@
 //!   x, y in inches. theta in radians, 0 = +Y ("north"), clockwise positive (the IMU's
 //!   convention), always wrapped to [-pi, pi).
 
-use std::f64::consts::{PI, TAU};
-
 use super::Pose;
+use crate::angle::wrap_to_pi;
 
 /// One tick of raw sensor data, already converted to inches/degrees.
 /// `None` = no sensor or unreadable this tick. That axis then contributes no motion this
@@ -133,16 +132,4 @@ fn chord_factor(d_theta: f64) -> f64 {
     } else {
         2.0 * (0.5 * d_theta).sin() / d_theta
     }
-}
-
-/// Wrap to [-pi, pi). Inputs here are within a couple of turns, so a compare and an add
-/// replace rampage-v3's `fmod`. `a` must be finite; every caller checks this.
-fn wrap_to_pi(mut a: f64) -> f64 {
-    while a >= PI {
-        a -= TAU;
-    }
-    while a < -PI {
-        a += TAU;
-    }
-    a
 }

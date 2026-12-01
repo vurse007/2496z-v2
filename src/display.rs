@@ -42,6 +42,12 @@ pub fn show_error(controller: &Controller, label: &str, error: f64) -> bool {
     write_line(controller.id(), 1, format_args!("{label} err: {error:.2}"))
 }
 
+/// Best-effort write of the Ramsete tracking error to line 1: `"R 1.23in 4.5d"`
+/// (distance to the reference point in inches, heading error in degrees).
+pub fn show_track_error(id: ControllerId, pos_in: f64, heading_deg: f64) -> bool {
+    write_line(id, 1, format_args!("R {pos_in:.2}in {heading_deg:.1}d"))
+}
+
 /// Like `show_error`, but waits (non-blocking, 10 ms at a time) until the write goes through.
 /// Used once per motion for the final settled error.
 pub async fn show_final_error(controller: &Controller, label: &str, error: f64) {

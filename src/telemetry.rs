@@ -8,6 +8,8 @@
 //! x/y in inches, h = heading in degrees (0 = +Y, clockwise positive, -180..180). Line 1 is
 //! left free for the auton PID error readout.
 
+use std::sync::atomic::{AtomicBool, Ordering};
+
 use vexide::controller::ControllerId;
 use vexide::task;
 
@@ -15,6 +17,18 @@ use crate::config::TELEMETRY_PERIOD;
 use crate::display::write_line;
 use crate::localization::Localizer;
 use crate::ticker::Ticker;
+
+/// While set, the readout leaves the screen alone (e.g. so a test can show results on all three
+/// lines). Cleared at the start of each autonomous.
+static PAUSED: AtomicBool = AtomicBool::new(false);
+
+pub fn pause() {
+    PAUSED.store(true, Ordering::Relaxed);
+}
+
+pub fn resume() {
+    PAUSED.store(false, Ordering::Relaxed);
+}
 
 /// Start the readout. It runs for the whole program, in every competition mode.
 pub fn start(loc: Localizer, controller: ControllerId) {
@@ -27,6 +41,10 @@ async fn run(loc: Localizer, controller: ControllerId) {
     // lines each tick would just fail half the time.
     let mut show_heading = false;
     loop {
+        if PAUSED.load(Ordering::Relaxed) {
+            ticker.tick().await;
+            continue;
+        }
         let pose = loc.pose();
         let written = if show_heading {
             write_line(controller, 3, format_args!("h {:.2}", pose.theta.to_degrees()))

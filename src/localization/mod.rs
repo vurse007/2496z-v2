@@ -74,6 +74,17 @@ impl Pose {
     pub const ORIGIN: Self = Self { x: 0.0, y: 0.0, theta: 0.0 };
 }
 
+/// Unprocessed sensor readings for logging (CALIB). `None` = no sensor or unreadable.
+pub struct RawSensors {
+    /// Tracking wheel rotation in sensor degrees (no wheel-size conversion).
+    pub vertical_deg: Option<f64>,
+    pub horizontal_deg: Option<f64>,
+    /// IMU rotation in degrees, clockwise positive, continuous (doesn't wrap at 360).
+    pub imu_rotation_deg: Option<f64>,
+    /// IMU z-axis gyro rate in degrees per second, exactly as the sensor reports it.
+    pub imu_rate_z_dps: Option<f64>,
+}
+
 /// A tracking wheel: rotation sensor + precomputed inches-per-degree.
 struct TrackingWheel {
     sensor: RotationSensor,
@@ -191,10 +202,17 @@ impl Localizer {
     pub fn pose(&self) -> Pose {
         self.tracker.borrow().odom.pose()
     }
-}
 
-#[expect(dead_code, reason = "used by autons, MCL and pose-based motions (mtp/chase) once they land")]
-impl Localizer {
+    /// Raw tracking-wheel and IMU readings, untouched by odometry (for CALIB logging).
+    pub fn raw(&self) -> RawSensors {
+        let t = self.tracker.borrow();
+        RawSensors {
+            vertical_deg: t.vertical.as_ref().and_then(|w| w.sensor.position_deg()),
+            horizontal_deg: t.horizontal.as_ref().and_then(|w| w.sensor.position_deg()),
+            imu_rotation_deg: t.imu.rotation().ok().map(|a| a.as_degrees()),
+            imu_rate_z_dps: t.imu.gyro_rate().ok().map(|r| r.z),
+        }
+    }
 
     /// Set the pose, e.g. the starting position of an auton. Heading is matched by storing an
     /// IMU offset, so the IMU itself is never re-zeroed.
