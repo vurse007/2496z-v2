@@ -1,0 +1,9 @@
+[package]
+name = "sim"
+version = "0.1.0"
+edition = "2024"
+publish = false
+description = "Host-only 2496Z simulator: runs the v2-core autons/motion/odometry on a differential-drive physics model."
+
+[dependencies]
+v2-core = { path = "../core", default-features = false, features = ["std"] }

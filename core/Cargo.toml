@@ -1,0 +1,14 @@
+[package]
+name = "v2-core"
+version = "0.1.0"
+edition = "2024"
+description = "2496Z control logic: odometry, Ramsete, PID, autons. no_std, no vexide; hardware comes in through the traits in `hal`."
+
+[features]
+# Float functions (sin, sqrt, exp, ...) need either std or libm. The robot and the sim use std;
+# a bare no_std build uses libm.
+default = ["libm"]
+std = []
+
+[dependencies]
+libm = { version = "0.2", optional = true }

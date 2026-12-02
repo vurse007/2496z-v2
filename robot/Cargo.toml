@@ -1,0 +1,21 @@
+[package]
+# Cargo rejects package names that start with a digit, so this is "v2-2496z" (like v1's "v1-2496z").
+name = "v2-2496z"
+version = "0.1.0"
+edition = "2024"
+
+# These fields configure default behavior for uploads with `cargo v5`.
+[package.metadata.v5]
+upload-strategy = "differential"
+slot = 1
+icon = "cool-x"
+compress = true
+
+[dependencies]
+# All control logic (odometry, Ramsete, PID, autons). `std` makes it use std's float functions,
+# exactly what this binary used before the split.
+v2-core = { path = "../core", default-features = false, features = ["std"] }
+vexide = { version = "0.8.0", features = ["full", "default-sdk"] }
+# Raw controller-text call so the auton error display doesn't allocate (see display.rs).
+# Same version vexide 0.8 uses, so it's not a second copy.
+vex-sdk = "0.28"

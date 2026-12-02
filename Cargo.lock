@@ -295,6 +295,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "sim"
+version = "0.1.0"
+dependencies = [
+ "v2-core",
+]
+
+[[package]]
 name = "smart-leds-trait"
 version = "0.3.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -396,8 +403,16 @@ checksum = "f63a545481291138910575129486daeaf8ac54aee4387fe7906919f7830c7d9d"
 name = "v2-2496z"
 version = "0.1.0"
 dependencies = [
+ "v2-core",
  "vex-sdk",
  "vexide",
+]
+
+[[package]]
+name = "v2-core"
+version = "0.1.0"
+dependencies = [
+ "libm",
 ]
 
 [[package]]
