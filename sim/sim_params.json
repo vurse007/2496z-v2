@@ -21,21 +21,21 @@
   },
 
   "linear": {
-    "kS": { "value": 0.5,              "status": "PLACEHOLDER", "source": "V. core/src/config.rs WHEEL_KS (a guess in the code)" },
-    "kV": { "value": 7.29127871000809, "status": "PLACEHOLDER", "source": "V/(m/s). 12 V / theoretical free speed 1.6458 m/s (= core WHEEL_KV)" },
-    "kA": { "value": 1.0,              "status": "PLACEHOLDER", "source": "V/(m/s^2). core/src/config.rs WHEEL_KA (a guess in the code)" }
+    "kS": { "value": 0.9, "status": "APPROXIMATE", "source": "V. Approximate estimate Dec 1, 2026 — not measured, CALIB will replace it. Was 0.5, a guess in core/src/config.rs WHEEL_KS" },
+    "kV": { "value": 8.2, "status": "APPROXIMATE", "source": "V/(m/s). Approximate estimate Dec 1, 2026 — loaded value, higher than the 7.291 no-load theoretical free speed. Not measured, CALIB will replace it" },
+    "kA": { "value": 0.8, "status": "APPROXIMATE", "source": "V/(m/s^2). Approximate estimate Dec 1, 2026 — not measured, CALIB will replace it. Was 1.0, a guess in core/src/config.rs WHEEL_KA" }
   },
 
   "angular": {
-    "kS": { "value": 0.5,               "status": "PLACEHOLDER", "source": "V. same as linear kS (no data)" },
-    "kV": { "value": 1.145452594063561, "status": "PLACEHOLDER", "source": "V/(rad/s). linear kV x half track (0.157099 m): pure-kinematics assumption, ignores scrub" },
-    "kA": { "value": 0.157099,          "status": "PLACEHOLDER", "source": "V/(rad/s^2). linear kA x half track: ignores the robot's real moment of inertia" }
+    "kS": { "value": 1.2,  "status": "APPROXIMATE", "source": "V. Approximate estimate Dec 1, 2026 — turning fights scrub, needs more volts to break free than driving straight. Not measured, CALIB will replace it" },
+    "kV": { "value": 1.8,  "status": "APPROXIMATE", "source": "V/(rad/s). Approximate estimate Dec 1, 2026 — pure-kinematics value was 1.145, real turning is ~30-50% harder due to scrub. Not measured, CALIB will replace it" },
+    "kA": { "value": 0.30, "status": "APPROXIMATE", "source": "V/(rad/s^2). Approximate estimate Dec 1, 2026 — real moment of inertia is higher than the kinematic guess of 0.157. Not measured, CALIB will replace it" }
   },
 
   "motor": {
-    "tau_s":          { "value": 0.0,                "status": "PLACEHOLDER", "source": "s, first-order lag from commanded to applied volts. 0 = no lag (disabled until CALIB step tests measure it)" },
-    "max_vel_mps":    { "value": 1.6458018513993529, "status": "PLACEHOLDER", "source": "m/s wheel surface speed clamp. Theoretical no-load free speed (600 rpm Blue x placeholder geometry)" },
-    "max_accel_mps2": { "value": 0.0,                "status": "PLACEHOLDER", "source": "m/s^2 traction limit per wheel. 0 = no limit (disabled until measured)" }
+    "tau_s":          { "value": 0.06, "status": "APPROXIMATE", "source": "s, first-order lag from commanded to applied volts. Approximate estimate Dec 1, 2026 — 0 = no lag, real V5 has ~50-80ms lag. Not measured, CALIB step tests will replace it" },
+    "max_vel_mps":    { "value": 1.45, "status": "APPROXIMATE", "source": "m/s wheel surface speed clamp. Approximate estimate Dec 1, 2026 — loaded speed, lower than the 1.646 theoretical no-load free speed. Not measured, CALIB will replace it" },
+    "max_accel_mps2": { "value": 3.0,  "status": "APPROXIMATE", "source": "m/s^2 traction limit per wheel. Approximate estimate Dec 1, 2026 — 0 = no limit. Not measured, CALIB will replace it" }
   },
 
   "pods": {
@@ -53,13 +53,13 @@
   "noise": {
     "_comment": "Off unless --noise is passed. With noise off, a run is bit-for-bit deterministic; with noise on it is deterministic per --seed.",
     "pod_deg_std":          { "value": 0.1,  "status": "PLACEHOLDER", "source": "deg per sample, tracking-wheel reading noise. Illustrative only, not measured" },
-    "pod_slip_frac_std":    { "value": 0.01, "status": "PLACEHOLDER", "source": "fractional error on each pod's travel per step (scrub/slip). Illustrative only" },
+    "pod_slip_frac_std":    { "value": 0.02, "status": "APPROXIMATE", "source": "fractional error on each pod's travel per step (scrub/slip). Approximate estimate Dec 1, 2026 — was 0.01. Illustrative only, not measured" },
     "imu_heading_deg_std":  { "value": 0.05, "status": "PLACEHOLDER", "source": "deg per sample. Illustrative only" },
-    "imu_drift_dps":        { "value": 0.01, "status": "PLACEHOLDER", "source": "deg/s constant gyro drift. Illustrative only" },
-    "motor_rpm_std":        { "value": 2.0,  "status": "PLACEHOLDER", "source": "rpm per sample on the motors' velocity estimate. Illustrative only" }
+    "imu_drift_dps":        { "value": 0.04, "status": "APPROXIMATE", "source": "deg/s constant gyro drift. Approximate estimate Dec 1, 2026 — was 0.01. Illustrative only, not measured" },
+    "motor_rpm_std":        { "value": 3.0,  "status": "APPROXIMATE", "source": "rpm per sample on the motors' velocity estimate. Approximate estimate Dec 1, 2026 — was 2.0. Illustrative only, not measured" }
   },
 
   "visual": {
-    "robot_size_in": { "value": 15.0, "status": "PLACEHOLDER", "source": "drawing only (square footprint); not used by physics" }
+    "robot_size_in": { "value": 17.0, "status": "APPROXIMATE", "source": "drawing only (square footprint); not used by physics. Approximate estimate Dec 1, 2026 — chassis is close to the 18 in starting limit. Was 15.0" }
   }
 }

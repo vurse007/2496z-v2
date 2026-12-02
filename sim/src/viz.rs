@@ -20,8 +20,8 @@ use crate::sim::{self, Options, Sim};
 use crate::trace::{self, Row};
 
 const BG: Color = BLACK;
-const GRID_FINE: Color = Color::new(0.07, 0.07, 0.07, 1.0);
 const GRID_TILE: Color = Color::new(0.14, 0.14, 0.14, 1.0);
+const WALL: Color = Color::new(0.38, 0.38, 0.38, 1.0);
 const ORANGE: Color = Color::new(1.0, 0.55, 0.0, 1.0);
 const TAN: Color = Color::new(0.82, 0.71, 0.55, 1.0);
 const GHOST: Color = Color::new(0.82, 0.71, 0.55, 0.45);
@@ -211,23 +211,43 @@ impl View {
     }
 }
 
-fn draw_field(v: &View) {
-    let (w, h) = (screen_width(), screen_height());
-    let span_x = (w / v.ppi) as i32 + 12;
-    let span_y = (h / v.ppi) as i32 + 12;
-    for step in [6, 24] {
-        let color = if step == 6 { GRID_FINE } else { GRID_TILE };
-        for k in -(span_x / step) - 1..=span_x / step + 1 {
-            let x = v.cx + (k * step) as f32 * v.ppi;
-            draw_line(x, 0.0, x, h, 1.0, color);
-        }
-        for k in -(span_y / step) - 1..=span_y / step + 1 {
-            let y = v.cy - (k * step) as f32 * v.ppi;
-            draw_line(0.0, y, w, y, 1.0, color);
-        }
+/// The VEX field, fixed in world coordinates: 6 x 6 tiles of 24 in, 144 x 144 in, centred on
+/// the origin (walls at +/-72 in). The window only changes how it's scaled, never its size.
+pub const TILE_IN: f64 = 24.0;
+pub const TILES: i32 = 6;
+pub const FIELD_HALF_IN: f64 = TILE_IN * TILES as f64 / 2.0; // 72
+/// Empty border around the field when fitting it to the window, in inches.
+const FIELD_MARGIN_IN: f64 = 4.0;
+
+impl View {
+    /// Fit the whole field into the window as a square (letterboxed, never stretched), centred.
+    /// `zoom` scales around the origin; the field stays 144 x 144 in.
+    fn fit(w: f32, h: f32, zoom: f32) -> Self {
+        let side = w.min(h);
+        let ppi = side / (2.0 * (FIELD_HALF_IN + FIELD_MARGIN_IN)) as f32 * zoom;
+        Self { cx: w * 0.5, cy: h * 0.5, ppi }
     }
-    draw_line(0.0, v.cy, w, v.cy, 2.0, ORANGE);
-    draw_line(v.cx, 0.0, v.cx, h, 2.0, ORANGE);
+}
+
+fn draw_field(v: &View) {
+    let half = FIELD_HALF_IN;
+    // Tile lines every 24 in, inside the field only.
+    for k in -TILES / 2 + 1..TILES / 2 {
+        let c = k as f64 * TILE_IN;
+        let (a, b) = (v.pt(c, -half), v.pt(c, half));
+        draw_line(a.x, a.y, b.x, b.y, 1.0, GRID_TILE);
+        let (a, b) = (v.pt(-half, c), v.pt(half, c));
+        draw_line(a.x, a.y, b.x, b.y, 1.0, GRID_TILE);
+    }
+    // Perimeter walls at +/-72 in.
+    let tl = v.pt(-half, half);
+    let side = (2.0 * half) as f32 * v.ppi;
+    draw_rectangle_lines(tl.x, tl.y, side, side, 3.0, WALL);
+    // Orange axes through the origin, wall to wall.
+    let (a, b) = (v.pt(-half, 0.0), v.pt(half, 0.0));
+    draw_line(a.x, a.y, b.x, b.y, 2.0, ORANGE);
+    let (a, b) = (v.pt(0.0, -half), v.pt(0.0, half));
+    draw_line(a.x, a.y, b.x, b.y, 2.0, ORANGE);
 }
 
 /// Corners of the robot square, heading clockwise from +Y.
@@ -477,7 +497,7 @@ async fn window(args: Args, params: Params, routine: Routine, autostart: bool) {
         // ---- draw
         clear_background(BG);
         let (w, h) = (screen_width(), screen_height());
-        let view = View { cx: w * 0.5, cy: h * 0.55, ppi: (h / 130.0) * app.zoom };
+        let view = View::fit(w, h, app.zoom);
         draw_field(&view);
         let size = app.params.visual.robot_size_in.value;
         let r = app.row();

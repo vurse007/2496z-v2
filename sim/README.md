@@ -25,4 +25,6 @@ Visualizer (buttons bottom-right, keys in brackets):
 - R reset to the start pose without running, E debug overlay, Left/Right seek a replay,
   mouse wheel zoom.
 
-The tan square is the true pose, the outline is the odometry pose.
+The background is a fixed VEX field: 6 x 6 tiles of 24 in (144 x 144 in, walls at +/-72 in),
+centred on the origin and letterboxed to fit the window without stretching; resizing the window
+only rescales it. The tan square is the true pose, the outline is the odometry pose.
