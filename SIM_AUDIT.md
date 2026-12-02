@@ -199,3 +199,38 @@ left exactly as it was.
 - The sim runs the same core futures on a deterministic single-threaded executor whose clock is
   simulation time; physics steps at 1 ms between task wake-ups; odometry is fed only from simulated
   pod encoders and IMU.
+
+## 13. What moved where (phase 1)
+
+| before (`src/`) | after |
+|---|---|
+| `angle.rs`, `pid.rs`, `ticker.rs` | `core/src/` (Ticker now takes a `Clock`) |
+| `localization/odom.rs` | `core/src/localization/odom.rs` (unchanged math) |
+| `localization/mod.rs` | `core/src/localization/mod.rs` (`Tracker`, `Localizer<H>`, `task()`); IMU calibration + pod bring-up → `robot/src/odometry.rs`; `Encoder for RotationSensor` → `robot/src/hal.rs` (`Rotation`) |
+| `drive.rs` | `core/src/drive.rs` (`Drivetrain<H>` over two `Motor` sides; split arcade + stick curve) |
+| `motion.rs` | `core/src/motion.rs` |
+| `ramsete/*` | `core/src/ramsete/*` (`println!` → `Console::log`, + a no-op `Console::probe` per tick) |
+| `auton/mod.rs` (`go`, `run_steps`, `Step`) | `core/src/auton/mod.rs` (`Bot<H>`, `run_steps`, `Step<A>`, `test_move`) |
+| `auton/tests.rs` | `core/src/auton/tests.rs` (step lists became `fn phase_N<A>()`; content unchanged; **new** `straight_48`) |
+| `auton/calib.rs` + `Routine` | `robot/src/calib.rs` (SD-card runner stays robot-only) |
+| `config.rs` | split: pure numbers → `core/src/config.rs`; ports/directions/gearsets/brake/mechanisms/lift PID → `robot/src/config.rs` (re-exports core's, with compile-time consistency checks) |
+| `display.rs` | `write_line` stays in `robot/src/display.rs`; `show_error`/`show_track_error`/`show_final_error` → `core/src/display.rs` |
+| `robot.rs`, `lift.rs`, `telemetry.rs`, `motor_group.rs`, `main.rs` | `robot/src/` |
+| — | `core/src/hal.rs` (traits), `time.rs`, `math.rs`, `probe.rs`; `robot/src/hal.rs` (vexide impls) |
+
+Robot release binary: 172 808 → 176 732 bytes after the split (+3.9 KB, the clock/console
+indirection). Adding the sim changed it by 0 bytes (`cargo tree -p v2-2496z` has no `sim`).
+
+## 14. Sim findings (not acted on: no gains were tuned, no auton changed)
+
+- **Curved moves end 3-4 in off under the placeholder physics.** The physics, as specified, has an
+  angular `kS·sgn(ω)` term (placeholder 0.5 V). The controller's per-wheel feedforward only adds kS
+  per wheel, so on a curve with both wheels driving forward its kS terms cancel in
+  `(V_l − V_r)/2` and nothing pays the angular friction: the robot under-turns (e.g. `test_move`'s
+  Ramsete phase ends at (22.45, 51.05, 85.2°) instead of (24, 48, 90°); the corrector then fixes it).
+  Whether this is real is exactly what `CALIB_ANG_RAMP` measures.
+- `BrakeMode::Coast` is modelled as 0 V into the same drive model; the real coast-down will differ
+  (the CALIB stop phase records it).
+- Not modelled: battery sag, IMU calibration time, wheel slip beyond the optional noise term,
+  motor current limits, collisions/field walls.
+- The real IMU's gyro-rate sign is unknown; the sim reports clockwise-positive.
