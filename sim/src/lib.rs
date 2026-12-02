@@ -9,20 +9,27 @@
 //! - `exec`     deterministic single-threaded executor (stands in for vexide's)
 //! - `sim`      wires it all together like `Robot::new`, runs it, records the trace
 //! - `trace`    CSV trace format (written by the CLI, replayed by the visualizer)
-//! - `autons`   auton names -> core autons
+//! - `cli`      flags shared by both binaries (all optional)
+//! - `headless` the no-window run (`--headless`)
+//! - `viz`      the 2D visualizer
+//!
+//! The only routines it runs are the ones in core's auton registry (`v2_core::auton::Routine`),
+//! through `Bot::run_routine`, the same call the robot's `autonomous()` makes.
 
 #[cfg(target_os = "vexos")]
 compile_error!("the simulator is host-only; it must never be built for the V5 brain");
 
-pub mod autons;
+pub mod cli;
 pub mod exec;
 pub mod hal;
+pub mod headless;
 pub mod params;
 pub mod physics;
 pub mod rng;
 pub mod sim;
 pub mod trace;
+pub mod viz;
 pub mod world;
 
 pub use params::Params;
-pub use sim::{Mode, Options, Sim};
+pub use sim::{Options, Sim};

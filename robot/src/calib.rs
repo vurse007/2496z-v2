@@ -72,6 +72,7 @@ use std::time::{Duration, Instant};
 
 use vexide::time::sleep;
 
+use v2_core::auton::calib::{MAX_TEST_TIME, Test};
 use v2_core::ticker::Ticker;
 
 use crate::config::LOOP_PERIOD;
@@ -79,55 +80,8 @@ use crate::hal::VexClock;
 use crate::robot::Robot;
 use crate::telemetry;
 
-/// Every autonomous routine, picked by name with `config::AUTON`. `TEST_MOVE` and the phase
-/// tests are in `v2_core::auton`; the CALIB tests below are robot-only (they log to the SD card).
-#[allow(non_camel_case_types, reason = "names match how routines are referred to: CALIB_ALL etc.")]
-#[allow(dead_code, reason = "only the routine chosen in config::AUTON is constructed")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Routine {
-    /// The simple test move to (24, 48, 90 deg), result shown on the controller.
-    TEST_MOVE,
-    /// Drivetrain calibration (see below; needs 10-20 ft of clear floor).
-    CALIB_ALL,
-    CALIB_RAMP_FWD,
-    CALIB_RAMP_REV,
-    CALIB_STEP_FWD,
-    CALIB_STEP_REV,
-    CALIB_ANG_RAMP,
-    CALIB_ANG_STEP,
-    CALIB_SPIN,
-}
-
-impl Routine {
-    /// The calibration test this routine runs: `Some(None)` = all of them, `None` = not CALIB.
-    pub const fn calib(self) -> Option<Option<Test>> {
-        match self {
-            Self::TEST_MOVE => None,
-            Self::CALIB_ALL => Some(None),
-            Self::CALIB_RAMP_FWD => Some(Some(Test::RampFwd)),
-            Self::CALIB_RAMP_REV => Some(Some(Test::RampRev)),
-            Self::CALIB_STEP_FWD => Some(Some(Test::StepFwd)),
-            Self::CALIB_STEP_REV => Some(Some(Test::StepRev)),
-            Self::CALIB_ANG_RAMP => Some(Some(Test::AngRamp)),
-            Self::CALIB_ANG_STEP => Some(Some(Test::AngStep)),
-            Self::CALIB_SPIN => Some(Some(Test::Spin)),
-        }
-    }
-}
-
-/// Constant voltage for `CALIB_SPIN`. Low, so it doesn't overshoot 360 deg by much.
-const SPIN_V: f64 = 4.0;
-/// Ramp rates, volts per second. Straight ramps are faster so they fit on a field.
-const LINEAR_RAMP_V_PER_S: f64 = 2.5;
-const ANG_RAMP_V_PER_S: f64 = 1.0;
-/// Step tests: voltage and duration.
-const STEP_V: f64 = 7.0;
-const LINEAR_STEP_TIME: Duration = Duration::from_millis(1500);
-const ANG_STEP_TIME: Duration = Duration::from_secs(3);
 /// Straight tests cut the motors after this much travel (safety only; then they coast).
 const MAX_TRAVEL_IN: f64 = 72.0;
-/// Hard limit on any test's drive phase.
-const MAX_TEST_TIME: Duration = Duration::from_secs(10);
 /// Stop between tests (logged, so the coast-down is in each CSV).
 const STOP_TIME: Duration = Duration::from_secs(2);
 /// "Moving" threshold for the summary's breakaway-voltage estimate, rpm.
@@ -137,84 +91,6 @@ const CSV_HEADER: &str = "t,commanded_voltage_left,commanded_voltage_right,batte
 motor_velocity_left,motor_velocity_right,motor_position_left,motor_position_right,\
 tracking_wheel_left,tracking_wheel_right,imu_heading,imu_angular_rate,\
 tracking_wheel_vertical,tracking_wheel_horizontal\n";
-
-/// One calibration test.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Test {
-    RampFwd,
-    RampRev,
-    StepFwd,
-    StepRev,
-    AngRamp,
-    AngStep,
-    Spin,
-}
-
-impl Test {
-    /// `CALIB_ALL` order.
-    pub const ALL: [Self; 7] = [
-        Self::RampFwd,
-        Self::RampRev,
-        Self::StepFwd,
-        Self::StepRev,
-        Self::AngRamp,
-        Self::AngStep,
-        Self::Spin,
-    ];
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::RampFwd => "CALIB_RAMP_FWD",
-            Self::RampRev => "CALIB_RAMP_REV",
-            Self::StepFwd => "CALIB_STEP_FWD",
-            Self::StepRev => "CALIB_STEP_REV",
-            Self::AngRamp => "CALIB_ANG_RAMP",
-            Self::AngStep => "CALIB_ANG_STEP",
-            Self::Spin => "CALIB_SPIN",
-        }
-    }
-
-    const fn file(self) -> &'static str {
-        match self {
-            Self::RampFwd => "calib_ramp_fwd.csv",
-            Self::RampRev => "calib_ramp_rev.csv",
-            Self::StepFwd => "calib_step_fwd.csv",
-            Self::StepRev => "calib_step_rev.csv",
-            Self::AngRamp => "calib_ang_ramp.csv",
-            Self::AngStep => "calib_ang_step.csv",
-            Self::Spin => "calib_spin.csv",
-        }
-    }
-
-    /// Left/right volts at `t` seconds into the drive phase.
-    fn command(self, t: f64) -> (f64, f64) {
-        let linear_ramp = (LINEAR_RAMP_V_PER_S * t).min(12.0);
-        let ang_ramp = (ANG_RAMP_V_PER_S * t).min(12.0);
-        match self {
-            Self::RampFwd => (linear_ramp, linear_ramp),
-            Self::RampRev => (-linear_ramp, -linear_ramp),
-            Self::StepFwd => (STEP_V, STEP_V),
-            Self::StepRev => (-STEP_V, -STEP_V),
-            Self::AngRamp => (ang_ramp, -ang_ramp),
-            Self::AngStep => (STEP_V, -STEP_V),
-            Self::Spin => (SPIN_V, -SPIN_V),
-        }
-    }
-
-    /// Drive-phase length (the spin also ends early at 360 deg, straight tests at 6 ft).
-    const fn duration(self) -> Duration {
-        match self {
-            Self::StepFwd | Self::StepRev => LINEAR_STEP_TIME,
-            Self::AngStep => ANG_STEP_TIME,
-            _ => MAX_TEST_TIME,
-        }
-    }
-
-    /// Drives in a straight line (so it has the travel limit).
-    const fn is_straight(self) -> bool {
-        matches!(self, Self::RampFwd | Self::RampRev | Self::StepFwd | Self::StepRev)
-    }
-}
 
 /// One 10 ms log row. `None` = reading unavailable, written as `nan`.
 struct Row {

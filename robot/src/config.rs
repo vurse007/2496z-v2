@@ -14,19 +14,13 @@ pub use v2_core::config::*;
 use v2_core::config as core_config;
 use v2_core::pid::PidConfig;
 
-use crate::calib::Routine;
-
 use Direction::{Forward, Reverse};
 
 /// `(smart port, direction)`. Reverse flips that one motor.
 pub type MotorPort = (u8, Direction);
 
-// ---------------------------------------------------------------- autonomous
-
-/// Which routine `autonomous()` runs. Options: `TEST_MOVE`, `CALIB_ALL`, `CALIB_RAMP_FWD`,
-/// `CALIB_RAMP_REV`, `CALIB_STEP_FWD`, `CALIB_STEP_REV`, `CALIB_ANG_RAMP`, `CALIB_ANG_STEP`,
-/// `CALIB_SPIN`. CALIB routines need 10-20 ft of clear floor (see `calib.rs`).
-pub const AUTON: Routine = Routine::TEST_MOVE;
+// `AUTON` (which routine `autonomous()` runs) is in `v2_core::config`, re-exported above, so the
+// simulator runs the same one by default.
 
 // ---------------------------------------------------------------- drivetrain
 

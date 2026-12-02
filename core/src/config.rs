@@ -7,6 +7,7 @@
 
 use core::f64::consts::PI;
 
+use crate::auton::Routine;
 use crate::pid::PidConfig;
 use crate::time::Duration;
 
@@ -18,6 +19,14 @@ pub const LOOP_PERIOD: Duration = Duration::from_millis(10);
 /// `LOOP_PERIOD` in seconds, and its inverse, for the trajectory math.
 pub const LOOP_DT: f64 = LOOP_PERIOD.as_secs_f64();
 pub const INV_LOOP_DT: f64 = 1.0 / LOOP_DT;
+
+// ---------------------------------------------------------------- autonomous
+
+/// Which routine `autonomous()` runs (on the robot, and by default in the simulator). Options:
+/// `TEST_MOVE`, `CALIB_ALL`, `CALIB_RAMP_FWD`, `CALIB_RAMP_REV`, `CALIB_STEP_FWD`,
+/// `CALIB_STEP_REV`, `CALIB_ANG_RAMP`, `CALIB_ANG_STEP`, `CALIB_SPIN`. CALIB routines need
+/// 10-20 ft of clear floor (see `robot/src/calib.rs`) and are robot-only.
+pub const AUTON: Routine = Routine::TEST_MOVE;
 
 // ---------------------------------------------------------------- driver control
 

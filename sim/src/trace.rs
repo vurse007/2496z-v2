@@ -169,3 +169,9 @@ pub fn read_csv(text: &str) -> Result<Vec<Row>, String> {
     }
     Ok(rows)
 }
+
+/// Write a trace CSV to `path`.
+pub fn save(path: &std::path::Path, rows: &[Row]) -> Result<(), String> {
+    let file = std::fs::File::create(path).map_err(|e| format!("{}: {e}", path.display()))?;
+    write_csv(io::BufWriter::new(file), rows).map_err(|e| format!("{}: {e}", path.display()))
+}

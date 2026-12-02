@@ -1,20 +1,28 @@
 # sim — 2496Z drivetrain simulator (host only)
 
-Runs the robot's own `v2-core` code (autons, Ramsete, corrector, odometry) against a
-differential-drive model. Odometry only sees simulated tracking wheels and IMU.
-All physics numbers are in `sim_params.json` and are **PLACEHOLDERS** until the CALIB auton
-(`robot/src/calib.rs`) has been run and fitted.
+Runs the robot's own `v2-core` code against a differential-drive model. It can only run routines
+from core's auton registry (`v2_core::auton::Routine`, the list the robot's `autonomous()`
+dispatches), and by default runs `v2_core::config::AUTON`. Odometry only sees simulated tracking
+wheels and IMU. All physics numbers are in `sim_params.json` and are **PLACEHOLDERS** until the
+CALIB auton (`robot/src/calib.rs`) has been run and fitted.
 
 ```bash
-cargo run -p sim -- --list
-cargo run -p sim -- --auton straight_48 --seed 42 --trace out.csv
-cargo run -p sim -- --auton test_move --noise --seed 7
-cargo run -p sim --bin viz
-cargo run -p sim --bin viz -- --auton phase_2
-cargo run -p sim --bin viz -- --replay out.csv
+cargo run -p sim                       # window: runs config::AUTON at 1x, seed 42, noise off
+cargo run -p sim -- --headless         # same run, no window, trace table on stdout
+cargo run -p sim --bin viz             # window on config::AUTON at its start pose; press Run Auto
 cargo test --workspace
 ```
 
-Visualizer keys: WASD drive, R reset to origin, E debug overlay, Space play/pause, 1 / 4 speed,
-L load a trace CSV, Left/Right seek a replay, mouse wheel zoom. The tan square is the true pose,
-the outline is the odometry pose.
+Every flag is an optional override; the defaults are the no-argument run:
+`--auton <name>`, `--seed <n>`, `--noise`, `--trace <file.csv>`, `--headless`,
+`--params <file>`, `--speed 4`, `--replay <file.csv>`, `--list` (`--help` for the rest).
+
+Visualizer (buttons bottom-right, keys in brackets):
+- **Run Auto [Enter]** — reset to the selected routine's start pose, clear the trace, run it from
+  the beginning. Pressing it mid-run throws the run away and restarts.
+- **routine picker [Tab]** — cycles the registry routines the sim can run (CALIB is robot-only).
+- **Pause/Play [Space]**, **1x [1]**, **4x [4]**, **Load CSV [L]** (replay a trace).
+- R reset to the start pose without running, E debug overlay, Left/Right seek a replay,
+  mouse wheel zoom.
+
+The tan square is the true pose, the outline is the odometry pose.

@@ -13,7 +13,10 @@
 //! wraps it together with its mechanisms; the sim runs it on its own. Step lists are generic over
 //! the context `A` their `Do` actions get, so robot-only actions can still take `&mut Robot`.
 
+pub mod calib;
 pub mod tests;
+
+pub use calib::Routine;
 
 use crate::drive::Drivetrain;
 use crate::hal::{Clock, Hal};
@@ -46,6 +49,16 @@ impl<H: Hal> Bot<H> {
         let report = self.motion.run_move(&mut self.drive, &self.loc, &mv, &self.console, 0.0, 0.0).await;
         self.drive.stop();
         report
+    }
+
+    /// Run a routine from the registry, as `autonomous()` does. Returns `false` (doing nothing)
+    /// for a robot-only routine (CALIB): the robot crate runs those itself.
+    pub async fn run_routine(&mut self, routine: Routine) -> bool {
+        match routine {
+            Routine::TEST_MOVE => self.test_move().await,
+            _ => return false,
+        }
+        true
     }
 
     /// `TEST_MOVE`: the simple test auton.

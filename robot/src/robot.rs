@@ -70,7 +70,9 @@ impl Compete for Robot {
         self.resync_outputs();
         match config::AUTON.calib() {
             Some(test) => self.run_calib(test).await,
-            None => self.bot.test_move().await, // TEST_MOVE, in v2_core::auton
+            None => {
+                self.bot.run_routine(config::AUTON).await; // v2_core::auton registry
+            }
         }
     }
 

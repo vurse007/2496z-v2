@@ -60,12 +60,6 @@ pub fn phase_4<A: Auton>() -> &'static [Step<A>] {
     }
 }
 
-/// 48 in straight ahead at full speed, Ramsete on, no corrector. Added for the simulator's
-/// straight-line check; also runnable on the robot.
-pub fn straight_48<A: Auton>() -> &'static [Step<A>] {
-    const { &[Step::Move(Move::to(0.0, 48.0, 0.0))] }
-}
-
 /// Stand-in action for the chaining test. It should print without the robot slowing down.
 fn mark<A: Auton>(a: &mut A) {
     a.bot().console.log(format_args!("  action ran mid-chain"));

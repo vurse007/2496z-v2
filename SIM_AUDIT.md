@@ -159,8 +159,8 @@ general/refined gain sets, slew per loop, `12 × scale` cap; `Settle` holds for 
   and `show_report`.
 - CALIB routines (`auton/calib.rs`): open-loop voltage tests writing CSVs to the SD card. **Not
   run in this build.** Its header lists exactly what the fitter needs.
-- **There is no straight 48 in auton** in the code; the sim adds one (`STRAIGHT_48`, new step list,
-  no existing auton touched) for the verification run.
+- **There is no straight 48 in auton** in the code. (Phase 2 briefly added a sim-only
+  `straight_48`; it was removed again — the sim runs only registry routines, see §15.)
 
 ## 10. Out of scope for the sim (still built for the robot)
 
@@ -211,8 +211,9 @@ left exactly as it was.
 | `motion.rs` | `core/src/motion.rs` |
 | `ramsete/*` | `core/src/ramsete/*` (`println!` → `Console::log`, + a no-op `Console::probe` per tick) |
 | `auton/mod.rs` (`go`, `run_steps`, `Step`) | `core/src/auton/mod.rs` (`Bot<H>`, `run_steps`, `Step<A>`, `test_move`) |
-| `auton/tests.rs` | `core/src/auton/tests.rs` (step lists became `fn phase_N<A>()`; content unchanged; **new** `straight_48`) |
-| `auton/calib.rs` + `Routine` | `robot/src/calib.rs` (SD-card runner stays robot-only) |
+| `auton/tests.rs` | `core/src/auton/tests.rs` (step lists became `fn phase_N<A>()`; content unchanged) |
+| `auton/mod.rs` `Routine` + `config::AUTON` | `core/src/auton/calib.rs` + `core/src/config.rs` (the auton registry; robot and sim both dispatch through `Bot::run_routine`) |
+| `auton/calib.rs` | CALIB `Test` definitions → `core/src/auton/calib.rs`; the SD-card runner stays in `robot/src/calib.rs` |
 | `config.rs` | split: pure numbers → `core/src/config.rs`; ports/directions/gearsets/brake/mechanisms/lift PID → `robot/src/config.rs` (re-exports core's, with compile-time consistency checks) |
 | `display.rs` | `write_line` stays in `robot/src/display.rs`; `show_error`/`show_track_error`/`show_final_error` → `core/src/display.rs` |
 | `robot.rs`, `lift.rs`, `telemetry.rs`, `motor_group.rs`, `main.rs` | `robot/src/` |
@@ -234,3 +235,20 @@ indirection). Adding the sim changed it by 0 bytes (`cargo tree -p v2-2496z` has
 - Not modelled: battery sag, IMU calibration time, wheel slip beyond the optional noise term,
   motor current limits, collisions/field walls.
 - The real IMU's gyro-rate sign is unknown; the sim reports clockwise-positive.
+
+## 15. Running the sim (registry routines only)
+
+The sim and the visualizer run only routines from core's auton registry
+(`v2_core::auton::Routine`, dispatched by `Bot::run_routine`, the same call the robot's
+`autonomous()` makes), defaulting to `v2_core::config::AUTON`. CALIB routines are listed but
+robot-only (SD card). There is no manual driving and no sim-only auton.
+
+```bash
+cargo run -p sim                       # window: runs config::AUTON at 1x, seed 42, noise off
+cargo run -p sim -- --headless         # same run, no window, trace table on stdout
+cargo run -p sim --bin viz             # window on config::AUTON at its start pose; press Run Auto
+cargo test --workspace
+```
+
+Optional overrides (defaults = the no-argument run): `--auton <name>`, `--seed <n>`, `--noise`,
+`--trace <file.csv>`, `--headless`, plus `--params`, `--speed 4`, `--replay <file.csv>`, `--list`.

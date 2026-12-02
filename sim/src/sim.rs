@@ -2,20 +2,21 @@
 //! it to hardware, and the loop that alternates "poll the tasks" with "run the physics to the
 //! next deadline". Both the headless CLI and the visualizer drive this; neither has physics of
 //! its own.
+//!
+//! The only thing a `Sim` can run is a routine from core's auton registry
+//! (`v2_core::auton::Routine`, the list `autonomous()` dispatches), via `Bot::run_routine`.
 
-use std::cell::{Cell, RefCell};
+use std::cell::RefCell;
 use std::rc::Rc;
 
 use v2_core::angle::wrap_to_pi;
-use v2_core::auton::Bot;
-use v2_core::config::{self, LOOP_PERIOD};
+use v2_core::auton::{Bot, Routine};
+use v2_core::config;
 use v2_core::drive::Drivetrain;
 use v2_core::hal::Encoder;
-use v2_core::localization::{Localizer, Pose, TrackingWheel};
+use v2_core::localization::{Localizer, TrackingWheel};
 use v2_core::probe::Probe;
-use v2_core::ticker::Ticker;
 
-use crate::autons;
 use crate::exec::Executor;
 use crate::hal::{ConsoleState, SimClock, SimConsole, SimHal, SimImu, SimMotor, SimPod, SimTime};
 use crate::params::Params;
@@ -27,27 +28,50 @@ const TICK_US: u64 = 10_000;
 const AUTON_TASK: &str = "auton";
 
 #[derive(Clone, Debug)]
-pub enum Mode {
-    /// Run a named auton (see `autons::AUTONS`).
-    Auton(String),
-    /// Driver control: `Drivetrain::split_arcade` fed from `Sim::input` every 10 ms.
-    Manual,
-}
-
-#[derive(Clone, Debug)]
 pub struct Options {
     pub seed: u64,
     pub noise: bool,
     /// Print the code's log lines to stdout as they happen.
     pub echo_log: bool,
-    /// Where the robot starts (odometry is reset to the same pose).
-    pub start: Pose,
 }
 
+/// The defaults every entry point uses when no flag overrides them: seed 42, noise off.
 impl Default for Options {
     fn default() -> Self {
-        Self { seed: 42, noise: false, echo_log: false, start: Pose::ORIGIN }
+        Self { seed: 42, noise: false, echo_log: false }
     }
+}
+
+/// Routines the sim can run: everything in the registry except the robot-only CALIB ones.
+pub fn runnable() -> impl Iterator<Item = Routine> {
+    Routine::ALL.into_iter().filter(|r| !r.robot_only())
+}
+
+/// The routine `autonomous()` runs (`v2_core::config::AUTON`), if the sim can run it.
+pub fn default_routine() -> Result<Routine, String> {
+    check(config::AUTON)
+}
+
+/// `name` from the registry, if the sim can run it.
+pub fn routine_named(name: &str) -> Result<Routine, String> {
+    let r = Routine::from_name(name).ok_or_else(|| format!("no routine `{name}` in the auton registry (sim can run: {})", runnable_names()))?;
+    check(r)
+}
+
+fn check(r: Routine) -> Result<Routine, String> {
+    if r.robot_only() {
+        Err(format!(
+            "{} is robot-only (CALIB logs to the SD card); the sim can run: {}",
+            r.name(),
+            runnable_names()
+        ))
+    } else {
+        Ok(r)
+    }
+}
+
+pub fn runnable_names() -> String {
+    runnable().map(Routine::name).collect::<Vec<_>>().join(", ")
 }
 
 pub struct Sim {
@@ -57,9 +81,7 @@ pub struct Sim {
     /// Handle to the same odometry the code uses.
     pub loc: Localizer<SimHal>,
     exec: Executor,
-    /// Manual mode stick values (forward, turn), -127..=127.
-    pub input: Rc<Cell<(i8, i8)>>,
-    pub mode: Mode,
+    pub routine: Routine,
     pub trace: Vec<Row>,
     last_row_us: Option<u64>,
     /// Phase of the last probe (`follow`, corrector phase), for the trace.
@@ -67,10 +89,13 @@ pub struct Sim {
 }
 
 impl Sim {
-    pub fn new(params: Params, mode: Mode, opts: &Options) -> Result<Self, String> {
+    /// A fresh run of `routine`: robot placed at the routine's start pose, at rest, time 0,
+    /// empty trace. Nothing runs until `run_until`.
+    pub fn new(params: Params, routine: Routine, opts: &Options) -> Result<Self, String> {
+        let routine = check(routine)?;
         let time = Rc::new(SimTime::default());
         let clock = SimClock(Rc::clone(&time));
-        let start = opts.start;
+        let start = routine.start_pose();
         let world = Rc::new(RefCell::new(World::new(
             params,
             Body::at(start.x, start.y, start.theta),
@@ -95,18 +120,11 @@ impl Sim {
         let mut exec = Executor::default();
         exec.spawn("odometry", loc.task(clock.clone()));
 
-        let input = Rc::new(Cell::new((0i8, 0i8)));
-        match &mode {
-            Mode::Auton(name) => {
-                let bot = Bot::new(drive, loc.clone(), console);
-                let fut = autons::start(name, bot)
-                    .ok_or_else(|| format!("unknown auton `{name}` (known: {})", autons::names()))?;
-                exec.spawn(AUTON_TASK, fut);
-            }
-            Mode::Manual => {
-                exec.spawn("driver", driver(drive, Rc::clone(&input), clock));
-            }
-        }
+        // The robot's `autonomous()` path: `Bot::run_routine` from the core registry.
+        let mut bot = Bot::new(drive, loc.clone(), console);
+        exec.spawn(AUTON_TASK, async move {
+            bot.run_routine(routine).await;
+        });
 
         Ok(Self {
             world,
@@ -114,8 +132,7 @@ impl Sim {
             console: console_state,
             loc,
             exec,
-            input,
-            mode,
+            routine,
             trace: Vec::new(),
             last_row_us: None,
             last_phase: "idle",
@@ -225,26 +242,9 @@ impl Sim {
                 row.track_err_deg = f.track_err_deg;
             }
             Some(Probe::Correct { phase, .. }) => self.last_phase = phase,
-            None => {
-                self.last_phase = match self.mode {
-                    Mode::Manual => "manual",
-                    Mode::Auton(_) if self.exec.is_done(AUTON_TASK) => "done",
-                    Mode::Auton(_) => "idle",
-                }
-            }
+            None => self.last_phase = if self.exec.is_done(AUTON_TASK) { "done" } else { "idle" },
         }
         row.phase = self.last_phase.to_string();
         row
-    }
-}
-
-/// Driver control in manual mode: the drive half of `Robot::driver`, with the stick values
-/// coming from the keyboard instead of the controller. The mapping is core's `split_arcade`.
-async fn driver(mut drive: Drivetrain<SimHal>, input: Rc<Cell<(i8, i8)>>, clock: SimClock) {
-    let mut ticker = Ticker::new(&clock, LOOP_PERIOD);
-    loop {
-        let (forward, turn) = input.get();
-        drive.split_arcade(forward, turn);
-        ticker.tick().await;
     }
 }
