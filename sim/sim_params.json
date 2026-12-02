@@ -1,0 +1,65 @@
+{
+  "_README": [
+    "Physics parameters for the 2496Z simulator. The sim's physics reads ONLY this file; nothing physical is hardcoded.",
+    "Every value marked \"status\": \"PLACEHOLDER\" is NOT a measurement of the robot. Real values come from running the",
+    "CALIB auton (robot/src/calib.rs, CALIB_ALL) on the robot and fitting its CSVs with the fitter (not written yet).",
+    "When a value is measured, replace it and set \"status\": \"MEASURED\" with the date/run in \"source\".",
+    "The kS/kV/kA placeholders are copied from the controller's own feedforward guesses (core/src/config.rs WHEEL_KS/KV/KA),",
+    "so until CALIB runs, the sim and the controller agree by construction: a good-looking sim run says nothing about the",
+    "real robot. Never tune controller gains against these numbers.",
+    "Model: per side, applied volts follow the command with a first-order lag tau_s. Then, with V_lin = (V_left + V_right)/2",
+    "and V_ang = (V_left - V_right)/2 (clockwise positive):",
+    "  V_lin = kS_lin*sgn(v) + kV_lin*v + kA_lin*a          (v in m/s, a in m/s^2)",
+    "  V_ang = kS_ang*sgn(w) + kV_ang*w + kA_ang*alpha      (w in rad/s clockwise, alpha in rad/s^2)",
+    "Integrated with 1 ms substeps. Odometry only ever sees the simulated pod encoders and IMU below."
+  ],
+
+  "drivetrain": {
+    "track_width_in":    { "value": 12.37, "status": "PLACEHOLDER", "source": "core/src/config.rs DRIVE_TRACK_WIDTH_IN (effective width; itself marked placeholder)" },
+    "wheel_diameter_in": { "value": 2.75,  "status": "PLACEHOLDER", "source": "core/src/config.rs DRIVE_WHEEL_DIAMETER_IN (rampage-v3's value, not measured)" },
+    "gear_ratio":        { "value": 0.75,  "status": "PLACEHOLDER", "source": "core/src/config.rs DRIVE_GEAR_RATIO, wheel rev per motor rev (not measured)" }
+  },
+
+  "linear": {
+    "kS": { "value": 0.5,              "status": "PLACEHOLDER", "source": "V. core/src/config.rs WHEEL_KS (a guess in the code)" },
+    "kV": { "value": 7.29127871000809, "status": "PLACEHOLDER", "source": "V/(m/s). 12 V / theoretical free speed 1.6458 m/s (= core WHEEL_KV)" },
+    "kA": { "value": 1.0,              "status": "PLACEHOLDER", "source": "V/(m/s^2). core/src/config.rs WHEEL_KA (a guess in the code)" }
+  },
+
+  "angular": {
+    "kS": { "value": 0.5,               "status": "PLACEHOLDER", "source": "V. same as linear kS (no data)" },
+    "kV": { "value": 1.145452594063561, "status": "PLACEHOLDER", "source": "V/(rad/s). linear kV x half track (0.157099 m): pure-kinematics assumption, ignores scrub" },
+    "kA": { "value": 0.157099,          "status": "PLACEHOLDER", "source": "V/(rad/s^2). linear kA x half track: ignores the robot's real moment of inertia" }
+  },
+
+  "motor": {
+    "tau_s":          { "value": 0.0,                "status": "PLACEHOLDER", "source": "s, first-order lag from commanded to applied volts. 0 = no lag (disabled until CALIB step tests measure it)" },
+    "max_vel_mps":    { "value": 1.6458018513993529, "status": "PLACEHOLDER", "source": "m/s wheel surface speed clamp. Theoretical no-load free speed (600 rpm Blue x placeholder geometry)" },
+    "max_accel_mps2": { "value": 0.0,                "status": "PLACEHOLDER", "source": "m/s^2 traction limit per wheel. 0 = no limit (disabled until measured)" }
+  },
+
+  "pods": {
+    "vertical_wheel_diameter_in":   { "value": 2.0, "status": "PLACEHOLDER", "source": "core/src/config.rs VERTICAL_POD (v1 placeholder)" },
+    "vertical_offset_in":           { "value": 0.0, "status": "PLACEHOLDER", "source": "core/src/config.rs VERTICAL_POD, + = left of tracking centre" },
+    "horizontal_wheel_diameter_in": { "value": 2.0, "status": "PLACEHOLDER", "source": "core/src/config.rs HORIZONTAL_POD" },
+    "horizontal_offset_in":         { "value": 0.0, "status": "PLACEHOLDER", "source": "core/src/config.rs HORIZONTAL_POD, + = forward of tracking centre" }
+  },
+
+  "sensors": {
+    "sensor_period_ms": { "value": 5.0,  "status": "FROM_CODE",   "source": "IMU and rotation sensors use MIN_DATA_INTERVAL = 5 ms (robot/src/odometry.rs)" },
+    "motor_period_ms":  { "value": 10.0, "status": "PLACEHOLDER", "source": "how often motor velocity/position update; assumed 10 ms, not in the code" }
+  },
+
+  "noise": {
+    "_comment": "Off unless --noise is passed. With noise off, a run is bit-for-bit deterministic; with noise on it is deterministic per --seed.",
+    "pod_deg_std":          { "value": 0.1,  "status": "PLACEHOLDER", "source": "deg per sample, tracking-wheel reading noise. Illustrative only, not measured" },
+    "pod_slip_frac_std":    { "value": 0.01, "status": "PLACEHOLDER", "source": "fractional error on each pod's travel per step (scrub/slip). Illustrative only" },
+    "imu_heading_deg_std":  { "value": 0.05, "status": "PLACEHOLDER", "source": "deg per sample. Illustrative only" },
+    "imu_drift_dps":        { "value": 0.01, "status": "PLACEHOLDER", "source": "deg/s constant gyro drift. Illustrative only" },
+    "motor_rpm_std":        { "value": 2.0,  "status": "PLACEHOLDER", "source": "rpm per sample on the motors' velocity estimate. Illustrative only" }
+  },
+
+  "visual": {
+    "robot_size_in": { "value": 15.0, "status": "PLACEHOLDER", "source": "drawing only (square footprint); not used by physics" }
+  }
+}
