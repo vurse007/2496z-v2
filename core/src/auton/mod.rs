@@ -14,6 +14,7 @@
 //! the context `A` their `Do` actions get, so robot-only actions can still take `&mut Robot`.
 
 pub mod calib;
+pub mod fit;
 pub mod tests;
 
 pub use calib::Routine;
@@ -69,7 +70,7 @@ impl<H: Hal> Bot<H> {
         // Simple test auton: drive from the origin to (24, 48) facing 90 deg, then show the
         // result on the controller.
         self.loc.reset(Pose::ORIGIN);
-        let report = self.go(Move::to(24.0, 48.0, 90.0).precise()).await;
+        let report = self.go(Move::to(50.0, 50.0, 45.0)).await;
         self.show_report(&report).await;
     }
 }

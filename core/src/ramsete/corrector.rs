@@ -14,15 +14,18 @@
 //! Drives nose-first or tail-first, whichever end faces the carrot at the start.
 //!
 //! Done once within the position tolerance and half the heading tolerance for `TURN_PID`'s
-//! settle time. Ends early if the error being worked on stops shrinking for
-//! `CORRECT_STALL_TIME`, and always by `CORRECT_TIMEOUT`.
+//! settle time. Ends early (`Stalled`) if the robot hasn't moved for `CORRECT_STALL_TIME`, or
+//! the error being worked on hasn't reached a new low for `CORRECT_NO_PROGRESS_TIME`, and
+//! always by `CORRECT_TIMEOUT`. A stall that happens inside the advertised tolerance
+//! (`CORRECT_POS_TOL_IN`, `CORRECT_HEADING_TOL_DEG`) counts as settled.
 
 use core::f64::consts::{FRAC_PI_2, PI};
 
 use crate::angle::wrap_to_pi;
 use crate::config::{
     CORRECT_DRIVE_MIN_V, CORRECT_DRIVE_SCALE, CORRECT_HEADING_TOL_DEG, CORRECT_LEAD,
-    CORRECT_PIVOT_ABOVE_DEG, CORRECT_PIVOT_UNTIL_DEG, CORRECT_POS_TOL_IN, CORRECT_STALL_TIME,
+    CORRECT_NO_PROGRESS_TIME, CORRECT_PIVOT_ABOVE_DEG, CORRECT_PIVOT_UNTIL_DEG, CORRECT_POS_TOL_IN,
+    CORRECT_STALL_TIME,
     CORRECT_TIMEOUT, CORRECT_TURN_MIN_V, CORRECT_TURN_SCALE, DRIVE_IN_PER_MOTOR_DEG, LOOP_PERIOD,
 };
 use crate::drive::Drivetrain;
@@ -41,9 +44,12 @@ const MOTOR_DEG_PER_IN: f64 = 1.0 / DRIVE_IN_PER_MOTOR_DEG;
 const REAPPROACH_IN: f64 = 1.5 * CORRECT_POS_TOL_IN;
 /// Heading counts as done inside half the tolerance, so it doesn't stop right on the edge.
 const HEADING_DONE_DEG: f64 = 0.5 * CORRECT_HEADING_TOL_DEG;
-/// Stall check: the error has to shrink by at least this much to count as progress.
+/// Progress check: the error has to beat its best by at least this much to count.
 const DRIVE_PROGRESS_IN: f64 = 0.05;
 const TURN_PROGRESS_DEG: f64 = 0.1;
+/// Stuck check: the robot counts as not moving while it stays within this of where it was.
+const STILL_IN: f64 = 0.05;
+const STILL_DEG: f64 = 0.1;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -107,6 +113,7 @@ pub async fn run<H: Hal>(
     let mut phase = None;
     let mut settled_since: Option<Instant> = None;
     let mut stall = Stall::default();
+    let mut still = Still::default();
     let mut ticker = Ticker::new(&clock, LOOP_PERIOD);
 
     let outcome = loop {
@@ -181,8 +188,9 @@ pub async fn run<H: Hal>(
             right_volts: (forward - turn).clamp(-12.0, 12.0),
         });
 
-        if stall.update(err, progress, now) {
-            break Outcome::Stalled;
+        if still.update(p, now) || stall.update(err, progress, now) {
+            let in_tol = dist < CORRECT_POS_TOL_IN && heading_err.abs() < CORRECT_HEADING_TOL_DEG;
+            break if in_tol { Outcome::Settled } else { Outcome::Stalled };
         }
         if now >= deadline {
             break Outcome::TimedOut;
@@ -212,7 +220,8 @@ fn with_floor(out: f64, error: f64, range: f64, min_v: f64) -> f64 {
     }
 }
 
-/// True once the error hasn't shrunk by at least `progress` for `CORRECT_STALL_TIME`.
+/// True once the error hasn't beaten its best by `progress` for `CORRECT_NO_PROGRESS_TIME`.
+/// Reset at every phase change (each phase works on a different error).
 #[derive(Default)]
 struct Stall {
     best: Option<f64>,
@@ -223,11 +232,35 @@ impl Stall {
     fn update(&mut self, error: f64, progress: f64, now: Instant) -> bool {
         match self.best {
             Some(best) if error >= best - progress => {
-                now - *self.since.get_or_insert(now) >= CORRECT_STALL_TIME
+                now - *self.since.get_or_insert(now) >= CORRECT_NO_PROGRESS_TIME
             }
             _ => {
                 self.best = Some(error);
                 self.since = Some(now);
+                false
+            }
+        }
+    }
+}
+
+/// True once the robot has stayed within `STILL_IN` / `STILL_DEG` of one pose for
+/// `CORRECT_STALL_TIME`, i.e. it isn't moving at all.
+#[derive(Default)]
+struct Still {
+    anchor: Option<(Pose, Instant)>,
+}
+
+impl Still {
+    fn update(&mut self, p: Pose, now: Instant) -> bool {
+        match self.anchor {
+            Some((a, since))
+                if math::hypot(p.x - a.x, p.y - a.y) < STILL_IN
+                    && (wrap_to_pi(p.theta - a.theta) * RAD_TO_DEG).abs() < STILL_DEG =>
+            {
+                now - since >= CORRECT_STALL_TIME
+            }
+            _ => {
+                self.anchor = Some((p, now));
                 false
             }
         }

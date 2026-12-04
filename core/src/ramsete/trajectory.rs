@@ -13,10 +13,11 @@ use alloc::boxed::Box;
 use alloc::vec;
 use core::f64::consts::PI;
 
+use super::controller::Gains;
 use super::profile::{Limits, Profile};
 use crate::angle::wrap_to_pi;
 use crate::config::{
-    HALF_TRACK_M, INV_LOOP_DT, IN_TO_M, LOOP_DT, PATH_TANGENT_SCALE, RAMSETE_B, RAMSETE_ZETA,
+    HALF_TRACK_M, INV_LOOP_DT, IN_TO_M, LOOP_DT, PATH_TANGENT_SCALE, PATH_VOLTS,
     TRAJECTORY_MAX_SAMPLES,
 };
 use crate::localization::Pose;
@@ -32,11 +33,12 @@ pub struct Sample {
     pub v: f64,
     /// Turn rate (rad/s), clockwise positive.
     pub omega: f64,
-    /// Ramsete gain `2*zeta*sqrt(omega^2 + b*v^2)`, precomputed so the loop has no `sqrt`.
+    /// Ramsete gain `2*zeta*sqrt(omega^2 + b*v^2)` (at least `k_min`), precomputed so the loop
+    /// has no `sqrt`.
     pub k: f64,
-    /// Wheel accelerations (m/s^2) for the kA feedforward.
-    pub a_left: f64,
-    pub a_right: f64,
+    /// Path acceleration (m/s^2) and angular acceleration (rad/s^2, clockwise) for kA.
+    pub a: f64,
+    pub alpha: f64,
 }
 
 pub enum GenError {
@@ -71,12 +73,39 @@ impl Trajectory {
         &self.samples[..self.len]
     }
 
+    /// The reference at fractional sample index `pos` (clamped to the trajectory), linearly
+    /// interpolated between the two samples around it. `Ramsete`'s `k` is interpolated too, so
+    /// there's still no `sqrt` per tick.
+    pub fn at(&self, pos: f64) -> Sample {
+        let last = self.len.saturating_sub(1);
+        let pos = pos.clamp(0.0, last as f64);
+        let i = (pos as usize).min(last);
+        let (a, b) = (self.samples[i], self.samples[(i + 1).min(last)]);
+        let f = pos - i as f64;
+        if f == 0.0 {
+            return a;
+        }
+        let lerp = |p: f64, q: f64| p + (q - p) * f;
+        Sample {
+            x: lerp(a.x, b.x),
+            y: lerp(a.y, b.y),
+            theta: wrap_to_pi(a.theta + wrap_to_pi(b.theta - a.theta) * f),
+            v: lerp(a.v, b.v),
+            omega: lerp(a.omega, b.omega),
+            k: lerp(a.k, b.k),
+            a: lerp(a.a, b.a),
+            alpha: lerp(a.alpha, b.alpha),
+        }
+    }
+
     pub fn duration_s(&self) -> f64 {
         self.len as f64 * LOOP_DT
     }
 
     /// Path from `start` to `end` (poses in inches, like odometry). `reverse` drives it
     /// backwards. Starts at path speed `v0` and ends at `v_end` (0 = stop; > 0 = chained).
+    /// `gains` sets Ramsete's per-sample `k` and the feedforward voltage cap.
+    #[allow(clippy::too_many_arguments, reason = "runs once per move; each is a separate input")]
     pub fn path(
         &mut self,
         start: Pose,
@@ -85,6 +114,7 @@ impl Trajectory {
         v0: f64,
         v_end: f64,
         lim: &Limits,
+        gains: &Gains,
     ) -> Result<(), GenError> {
         // Travel direction at each end. Driving backwards, the robot travels tail-first.
         let flip = if reverse { PI } else { 0.0 };
@@ -105,8 +135,8 @@ impl Trajectory {
 
         // Slow the whole move down if it has a tight curve, so the outer wheel never has to go
         // faster than v_max: v_outer = v * (1 + |kappa| * half_track).
-        let v_cap = lim.v_max / (1.0 + arc.max_curvature * HALF_TRACK_M);
-        let lim = Limits { v_max: v_cap, ..*lim };
+        let wheel_cap = lim.v_max / (1.0 + arc.max_curvature * HALF_TRACK_M);
+        let lim = Limits { v_max: wheel_cap.min(volts_cap(gains, arc.max_curvature)), ..*lim };
 
         let profile = Profile::new(arc.length, v0, v_end, &lim);
         self.write_speeds(&profile, arc.length)?;
@@ -146,7 +176,7 @@ impl Trajectory {
                 ..Sample::default()
             };
         }
-        self.finish();
+        self.finish(gains);
         Ok(())
     }
 
@@ -175,8 +205,8 @@ impl Trajectory {
         Ok(())
     }
 
-    /// Ramsete gain and wheel accelerations for every sample.
-    fn finish(&mut self) {
+    /// Ramsete gain and accelerations for every sample.
+    fn finish(&mut self, g: &Gains) {
         let n = self.len;
         for k in 0..n {
             let (lo, hi) = (k.saturating_sub(1), (k + 1).min(n - 1));
@@ -187,12 +217,18 @@ impl Trajectory {
             let alpha = if hi > lo { (after.omega - before.omega) * inv_span } else { 0.0 };
 
             let s = &mut self.samples[k];
-            s.k = 2.0 * RAMSETE_ZETA * math::sqrt(s.omega * s.omega + RAMSETE_B * s.v * s.v);
-            // Clockwise-positive omega: turning right speeds up the left wheel.
-            s.a_left = accel + alpha * HALF_TRACK_M;
-            s.a_right = accel - alpha * HALF_TRACK_M;
+            s.k = (2.0 * g.zeta * math::sqrt(s.omega * s.omega + g.b * s.v * s.v)).max(g.k_min);
+            s.a = accel;
+            s.alpha = alpha;
         }
     }
+}
+
+/// Fastest path speed whose cruise feedforward fits in `PATH_VOLTS` on the outer wheel at
+/// curvature `kappa` (1/m): kS + kV*v + kS_ang + kV_ang*|kappa|*v <= PATH_VOLTS.
+pub fn volts_cap(g: &Gains, kappa: f64) -> f64 {
+    let ks = g.ks + if kappa > 0.0 { g.ks_ang } else { 0.0 };
+    (PATH_VOLTS - ks).max(0.0) / (g.kv + g.kv_ang * kappa.abs())
 }
 
 /// Cumulative arc length at evenly spaced Bezier parameters, so distance along the path can be

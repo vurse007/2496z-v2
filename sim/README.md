@@ -11,6 +11,8 @@ cargo run -p sim                       # window: runs config::AUTON at 1x, seed 
 cargo run -p sim -- --headless         # same run, no window, trace table on stdout
 cargo run -p sim --bin viz             # window on config::AUTON at its start pose; press Run Auto
 cargo test --workspace
+cargo run -p sim --example diagnose    # Ramsete/corrector layer-by-layer diagnosis (SIM_AUDIT.md §16); `-- N` for one layer
+cargo run -p sim --example calib_print # CALIB_PRINT tests on the sim physics: checks the on-brain fitter recovers sim_params.json
 ```
 
 Every flag is an optional override; the defaults are the no-argument run:

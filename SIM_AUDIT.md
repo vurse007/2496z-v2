@@ -104,31 +104,45 @@ The Ramsete layer works in **SI** (metres, m/s) internally: field poses convert 
 `open_loop()` (feedforward only).
 
 **Trajectory** (`trajectory.rs`): cubic Bézier from current pose to target, handle length
-`PATH_TANGENT_SCALE (0.4) × chord`; 64-segment arc-length table; v capped so the outer wheel
-stays ≤ v_max (`v_max / (1 + κ_max·half_track)`); samples every 10 ms with pose, v, ω
-(clockwise +), Ramsete gain `k = 2ζ√(ω² + b v²)` and wheel accelerations for kA.
+`PATH_TANGENT_SCALE (0.4) × chord`; 64-segment arc-length table; v capped (whole move) so the
+outer wheel stays ≤ v_max (`v_max / (1 + κ_max·half_track)`) **and** so the cruise feedforward
+of the outer wheel fits in `PATH_VOLTS` = 10 V (`volts_cap`, from the controller's own FF
+numbers); samples every 10 ms with pose, v, ω (clockwise +), path and angular acceleration, and
+Ramsete gain `k = max(2ζ√(ω² + b v²), RAMSETE_K_MIN)`. `Trajectory::at(pos)` interpolates
+between samples (fractional index, for pacing).
 
 **Profile** (`profile.rs`): trapezoid (any start/end speed) smoothed by a moving average of
 `PATH_JERK_TIME_S` = 0.1 s → S-curve. `PATH_V_MAX = 0.8 × free speed`, `PATH_A_MAX = 2.5 m/s²`.
 
-**Controller** (`controller.rs`): WPILib Ramsete with `b = 2.0`, `ζ = 0.7`, written in the
-CW/+Y frame. Wheel loop per side:
-`V = kS·sgn(v) + kV·v + kA·a + kP·(v − v_measured)` with `WHEEL_KS = 0.5`,
-`WHEEL_KV = 12 / free speed`, `WHEEL_KA = 1.0`, `WHEEL_KP = 2.0`; kS skipped below 0.005 m/s;
-if either side exceeds 12 V both scale down by the same factor. Wheel targets:
-`left = v + ω·half_track`, `right = v − ω·half_track` (clockwise ω speeds up the left).
-Measured wheel speed = group rpm × `WHEEL_MPS_PER_MOTOR_RPM` (the motor's own filtered
-velocity). All four wheel gains are guesses in the code, not measurements.
+**Controller** (`controller.rs`): WPILib Ramsete with `b = 2.0`, `ζ = 0.7`, `k ≥ 2.0 /s`,
+written in the CW/+Y frame. Every number is in `Gains` (`Gains::CONFIG` = config.rs, which is
+what the robot runs; tests and the diagnosis vary single fields). Drive volts (`drive_volts`),
+linear + angular feedforward plus P per wheel:
+`V_lin = kS·sgn(v) + kV·v + kA·a`, `V_ang = kS_ang·ramp(ω) + kV_ang·ω + kA_ang·α`,
+`left = V_lin + V_ang + kP·(v_left − measured)`, `right = V_lin − V_ang + kP·(…)`.
+Linear `WHEEL_KS 0.5, WHEEL_KV 12/free speed, WHEEL_KA 1.0`; angular PLACEHOLDERS derived from
+them (`TURN_KS = WHEEL_KS`, `TURN_KV = WHEEL_KV·half_track`, `TURN_KA = WHEEL_KA·half_track`);
+`WHEEL_KP 2.0`; `ramp(ω)` reaches full kS at 0.1 rad/s; linear kS skipped below 0.005 m/s. The
+feedforward is taken `DRIVE_LAG_S` (PLACEHOLDER 0) ahead on the reference to cancel motor lag.
+If either side exceeds 12 V both scale down by the same factor. Measured wheel speed = group
+rpm × `WHEEL_MPS_PER_MOTOR_RPM`. None of the FF numbers are measured yet.
 
-**Follow loop** (`ramsete/mod.rs:197-227`): one sample per 10 ms tick: read pose → Ramsete →
-wheel volts → `move_raw` → tick. Live tracking error on controller line 1.
+**Follow loop** (`ramsete/mod.rs`, `follow`): each 10 ms tick: reference at fractional index
+`pos` → pose → Ramsete → drive volts → `move_raw` → tick. `pos` normally advances 1 per tick;
+while the reference is ahead of the robot along the path by more than `FOLLOW_LAG_START_IN`
+(0.5 in) it slows, and stops at `FOLLOW_LAG_STOP_IN` (2 in). At the last sample it holds the
+final pose while the robot is still more than 0.5 in short. Total holding is capped at
+`FOLLOW_MAX_HOLD` × the trajectory's duration, so a blocked robot can't hang the auton.
+Open-loop moves run on the plain clock. Live tracking error on controller line 1.
 
 **Corrector** (`corrector.rs`, only for `.precise()`): boomerang move-to-pose with carrot
 `CORRECT_LEAD = 0.5`; reuses `DRIVE_PID` (fed in motor-degree units) and `TURN_PID`; phases
 Approach / Pivot (aim error > 45° until < 20°) / FinalHeading (within 1 in; leaves past 1.5 in).
 Direction (nose/tail first) fixed at start. Caps: drive 0.4×12 V, turn 0.5×12 V; minimum volts
-turn 2.5 V, drive 1.5 V. Done inside 1 in and 1.5° for `TURN_PID.settle_ms + 1` ms; stall after
-300 ms without progress (0.05 in / 0.1°); hard timeout 15 s.
+turn 2.5 V, drive 1.5 V. Done inside 1 in and 1.5° for `TURN_PID.settle_ms + 1` ms. Stalled if
+the robot doesn't move (0.05 in / 0.1°) for 300 ms, or the phase's error makes no new low for
+1 s (`CORRECT_NO_PROGRESS_TIME`); a stall inside the advertised 1 in / 3° counts as settled.
+Hard timeout 15 s.
 
 ## 8. v1 PID motions (`motion.rs`, `pid.rs`)
 
@@ -222,14 +236,10 @@ left exactly as it was.
 Robot release binary: 172 808 → 176 732 bytes after the split (+3.9 KB, the clock/console
 indirection). Adding the sim changed it by 0 bytes (`cargo tree -p v2-2496z` has no `sim`).
 
-## 14. Sim findings (not acted on: no gains were tuned, no auton changed)
+## 14. Sim findings (no gains were tuned, no auton changed)
 
-- **Curved moves end 3-4 in off under the placeholder physics.** The physics, as specified, has an
-  angular `kS·sgn(ω)` term (placeholder 0.5 V). The controller's per-wheel feedforward only adds kS
-  per wheel, so on a curve with both wheels driving forward its kS terms cancel in
-  `(V_l − V_r)/2` and nothing pays the angular friction: the robot under-turns (e.g. `test_move`'s
-  Ramsete phase ends at (22.45, 51.05, 85.2°) instead of (24, 48, 90°); the corrector then fixes it).
-  Whether this is real is exactly what `CALIB_ANG_RAMP` measures.
+- **Curved moves under-turn**: see §16 (diagnosed and fixed in the controller's structure; the
+  remaining error is the unmeasured feedforward numbers).
 - `BrakeMode::Coast` is modelled as 0 V into the same drive model; the real coast-down will differ
   (the CALIB stop phase records it).
 - Not modelled: battery sag, IMU calibration time, wheel slip beyond the optional noise term,
@@ -248,7 +258,90 @@ cargo run -p sim                       # window: runs config::AUTON at 1x, seed 
 cargo run -p sim -- --headless         # same run, no window, trace table on stdout
 cargo run -p sim --bin viz             # window on config::AUTON at its start pose; press Run Auto
 cargo test --workspace
+cargo run -p sim --example diagnose    # Ramsete/corrector diagnosis, layer by layer (§16)
 ```
 
 Optional overrides (defaults = the no-argument run): `--auton <name>`, `--seed <n>`, `--noise`,
 `--trace <file.csv>`, `--headless`, plus `--params`, `--speed 4`, `--replay <file.csv>`, `--list`.
+
+## 16. Ramsete + corrector diagnosis (Dec 2, 2026)
+
+Symptom on the robot: `Move::to(24, 48, 90)` ends about 6 in off; `.precise()` doesn't pull it
+in; b/zeta make no difference. Reproduced in the sim with the APPROXIMATE `sim_params.json` of
+Dec 1: **13.58 in, 26.5°** off (odometry exact, so this is all control). Every layer was checked
+in order with `cargo run -p sim --example diagnose [-- N]`, which runs the real core code
+(`Follower::run_move`, `corrector::run`) via `Sim::with_bot` and changes one thing at a time.
+Errors are measured against truth, not odometry.
+
+| # | layer | finding |
+|---|-------|---------|
+| 1 | geometry / units / frame | OK. Config and the code that reads it agree: metres/SI inside Ramsete, inches for poses, 0 = +Y clockwise everywhere, clockwise ω speeds up the left wheel, rpm→m/s factor 0.002743. Odometry error 0.00 in without noise. The sim uses the same placeholder geometry, so a wrong wheel size on the robot would not show up here. |
+| 2 | feedforward | **Structural bug.** The FF was per wheel only (kS, kV, kA), so its implied angular model was kS_ang = 0 whenever both wheels drive forward (the two kS terms cancel), kV_ang = 1.145, kA_ang = 0.157, against 1.2 / 1.8 / 0.30 in the plant. FF alone (Ramsete off, kP = 0): straight 7.84 in short, curve 21.8 in off. In the curve trace the robot drives dead straight for 0.9 s while the reference is already 12° into the turn. |
+| 3 | wheel P | Restoring kP: straight 6.33 in, curve 20.8 in with Ramsete off; Ramsete on is better (1.45 in, 13.6 in), so Ramsete isn't making anything worse. |
+| 4 | profile limits | **Bug.** `PATH_V_MAX` (1.317 m/s) is 0.8 × the *no-load* free speed, but the loaded drive tops out at (12 − kS)/kV = 1.354 m/s, so a straight runs at 12 V with no headroom for feedback (saturated 21-25% of the time). On its own it isn't the cause: speed(0.6), 0% saturation, still ends 13.7 in off. |
+| 5 | motor model | Removing τ, the speed cap or the accel cap one at a time changes the curve by ≤ 0.2 in. Making the plant's angular terms equal linear × half track (no scrub) halves it (6.7 in). τ = 60 ms does matter once everything else is fixed: about v·τ of overshoot on every stop. |
+| 6 | b / zeta | Read correctly: `RAMSETE_B` in the controller and both b and ζ in `k`, nothing shadowing them. Before the fixes the curve's final error ran 9.2 to 18.5 in across b 0.5/2/5 × ζ 0.3/0.7/0.9; no setting fixed it and more gain meant more saturation. After the fixes (FF = plant): 0.05 to 0.16 in for all of them. |
+| 7 | final vs tracking error | The trajectory ends exactly on the target (0.000 in). The final error **is** the tracking error at the last sample: the reference runs on the clock and stops while the robot is 13.6 in behind, and Ramsete's k ∝ reference speed is ~0 by then, so b/zeta have no authority at the end. That is why b/zeta "don't change the error" on the robot. |
+| 8 | scrub / slip | Sim track 11.25 vs 12.37 in: 0.06 in difference. Noise on (3 seeds): odometry error 0.04-0.08 in, final error unchanged. Not the cause here; the scrub that matters is the angular feedforward (layer 2). |
+| 9 | corrector alone | **Bug.** The stall check ("error not 0.1° / 0.05 in better than its best for 300 ms") fires on momentum: at a phase change the robot is often still turning the wrong way, or it overshoots through the target, and the error grows for > 300 ms while the correction is working fine. From a ring of 60 starts 6 in from the target, **36 ended outside tolerance and 56 reported Stalled**, some 114-151° off in heading. Min volts (2.5 V turn, 1.5 V drive) are above the plant's kS; also checked at kS 1.6 / 2.6 V with no stall-out. The exit test uses the full hypot distance plus heading; 15 s timeout never reached. |
+
+### Fixes, in priority order (each with a test)
+
+1. **Angular feedforward channel** (`controller::drive_volts`, `TURN_KS/KV/KA`): FF is now
+   `V_lin ± V_ang`, the split CALIB measures and the sim models. The angular kS is ramped in over
+   0.1 rad/s so straight-line corrections don't flick. Defaults are derived from the linear numbers
+   (PLACEHOLDER) until CALIB_ANG_* measures them. Test: `angular_feedforward_applies_on_forward_curves`.
+2. **Reference pacing + end hold** (`Follower::follow`, `FOLLOW_LAG_*`, `FOLLOW_MAX_HOLD`): the
+   reference slows/waits while the robot is behind along the path and holds the final pose until
+   it's within 0.5 in, with a bounded budget. Test: `reference_waits_for_a_robot_slower_than_its_model`
+   (30% weaker drive: 2.62 in short without it, 0.49 in with it).
+3. **Ramsete gain floor** (`RAMSETE_K_MIN` = 2 /s ≈ k at a 1 m/s cruise): keeps along-track and
+   heading feedback alive as the reference stops. Covered by the pacing test above.
+4. **Corrector stall detection** (`CORRECT_NO_PROGRESS_TIME` 1 s + a separate "not moving for 300 ms"
+   check; a stall inside 1 in / 3° counts as settled). Ring of 60 starts: 36 failures → 0, 56
+   false Stalled → 0. Test: `corrector_converges_from_every_side_without_false_stalls`.
+5. **Voltage headroom in the profile** (`PATH_VOLTS` = 10 V, `trajectory::volts_cap`): the move
+   is slowed until the outer wheel's cruise FF (linear + angular) fits in 10 V. Test:
+   `trajectory_leaves_voltage_headroom_on_curves`.
+6. **Motor-lag lead** (`DRIVE_LAG_S`, PLACEHOLDER 0): feedforward taken τ ahead on the reference.
+   Test: `feedforward_lead_cancels_motor_lag_overshoot` (straight: 2.0 in overshoot without, < 0.3 in with).
+
+No b/zeta, kP, PID gain or auton was changed. Diagnostics only: `Follower::gains` (a `Gains`
+value, `Gains::CONFIG` by default) so a test can vary one number, and `Sim::with_bot`.
+
+### (24, 48, 90) before / after (sim, APPROXIMATE params, noise off)
+
+| run | before | after |
+|-----|--------|-------|
+| `TEST_MOVE` as in the registry (config FF, no `.precise()`) | 13.58 in, 26.5° (max mid-move 14.1 in) | 7.04 in, 0.7° (max 7.2 in) |
+| same move, FF = the plant's numbers (what CALIB would give) | 1.57 in, 2.7° (no pacing / lead / headroom) | **0.10 in, 0.1°** (max 0.35 in) |
+| straight 48, config FF | 1.45 in | 0.46 in |
+| `.precise()`, config FF | 0.17 in from this start (but 36/60 failures from others) | 0.16 in, 1.0°; 0/60 failures |
+
+The 7 in that is left with config FF is the numbers, not the structure: `TURN_KS` 0.5 V against
+the plant's 1.2 V means the robot can't start turning until a large error builds up. Sensitivity
+with everything else matched: angular FF within ±10% → under 2 in; 25% low → 4.7 in; 50% low →
+10.7 in. Linear FF 25% off → 2.5-3.2 in. **Next step: run CALIB_ANG_* and CALIB_RAMP/STEP_* on the
+robot and put the fitted kS/kV/kA (linear and angular) and τ into `config.rs`.**
+
+One modelling assumption decides how much the angular kS matters: the sim applies angular
+static friction even while the robot is driving forward (yaw and translation are independent).
+CALIB_ANG_* measures turning from rest; a constant-curvature arc on the robot would show whether
+the same kS applies while moving.
+
+## 17. CALIB_PRINT (on-robot calibration with terminal summary)
+
+`Routine::CALIB_PRINT` (robot-only) reuses the CALIB runner in `robot/src/calib.rs`: every test
+with `Profile::PRINT` (1 V/s ramps, 7 V / 3 s steps, all straight tests inside one 60 in lane so the run fits 10 ft of floor, 10 s hard limit), then a
+Ramsete straight 48 in and a 90° point turn, 2 s stops between. Same SD-card CSVs as before, a
+terminal line at the start/end of each test, then `v2_core::auton::fit` fits on the brain and
+prints a summary block (kS/kV/kA linear + angular with R², τ, max velocity/acceleration,
+effective vs tape track width, pod offsets, paste-ready `sim_params.json` / `config.rs` lines),
+then `CALIB DONE`. `CALIB_ALL` and the single tests are unchanged (`Profile::FIELD`).
+
+The fitter is checked against the sim (`cargo run -p sim --example calib_print`,
+`sim/tests/calib.rs`): it recovers every `sim_params.json` drive number within 1% (kA within
+1%, τ exactly), with sensor noise on, and detects the 3 m/s² traction limit instead of fitting
+it into kA. It works from encoder positions (not the motors' filtered velocity) and gets the
+turn rate from the encoders over the spin-measured effective track width, because
+differentiating the IMU every 10 ms turned its noise into a 16% kS / 55% kA error.

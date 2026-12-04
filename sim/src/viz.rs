@@ -177,7 +177,7 @@ impl App {
                     (true, true) => "done",
                     (true, false) => "running",
                 };
-                format!("{}: {state}", sim.routine.name())
+                format!("{}: {state}", sim.label)
             }
             Source::Replay { name, .. } => format!("replay: {name}"),
         }

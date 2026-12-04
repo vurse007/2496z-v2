@@ -7,6 +7,7 @@
 //! (`v2_core::auton::Routine`, the list `autonomous()` dispatches), via `Bot::run_routine`.
 
 use std::cell::RefCell;
+use std::future::Future;
 use std::rc::Rc;
 
 use v2_core::angle::wrap_to_pi;
@@ -14,7 +15,7 @@ use v2_core::auton::{Bot, Routine};
 use v2_core::config;
 use v2_core::drive::Drivetrain;
 use v2_core::hal::Encoder;
-use v2_core::localization::{Localizer, TrackingWheel};
+use v2_core::localization::{Localizer, Pose, TrackingWheel};
 use v2_core::probe::Probe;
 
 use crate::exec::Executor;
@@ -61,7 +62,7 @@ pub fn routine_named(name: &str) -> Result<Routine, String> {
 fn check(r: Routine) -> Result<Routine, String> {
     if r.robot_only() {
         Err(format!(
-            "{} is robot-only (CALIB logs to the SD card); the sim can run: {}",
+            "{} is robot-only (CALIB runs on the real drivetrain; try `cargo run -p sim --example calib_print`); the sim can run: {}",
             r.name(),
             runnable_names()
         ))
@@ -81,7 +82,8 @@ pub struct Sim {
     /// Handle to the same odometry the code uses.
     pub loc: Localizer<SimHal>,
     exec: Executor,
-    pub routine: Routine,
+    /// What is running: the routine's name, or the label given to `with_bot`.
+    pub label: &'static str,
     pub trace: Vec<Row>,
     last_row_us: Option<u64>,
     /// Phase of the last probe (`follow`, corrector phase), for the trace.
@@ -93,9 +95,22 @@ impl Sim {
     /// empty trace. Nothing runs until `run_until`.
     pub fn new(params: Params, routine: Routine, opts: &Options) -> Result<Self, String> {
         let routine = check(routine)?;
+        // The robot's `autonomous()` path: `Bot::run_routine` from the core registry.
+        Ok(Self::with_bot(params, routine.start_pose(), opts, routine.name(), move |mut bot| async move {
+            bot.run_routine(routine).await;
+        }))
+    }
+
+    /// Run arbitrary code on a `Bot` wired exactly like `new`'s, starting at `start`. For tests
+    /// and the diagnostics example only: the CLI and the visualizer run registry routines via
+    /// `new`. `f` gets the bot with odometry already reset to `start`.
+    pub fn with_bot<F, Fut>(params: Params, start: Pose, opts: &Options, label: &'static str, f: F) -> Self
+    where
+        F: FnOnce(Bot<SimHal>) -> Fut,
+        Fut: Future<Output = ()> + 'static,
+    {
         let time = Rc::new(SimTime::default());
         let clock = SimClock(Rc::clone(&time));
-        let start = routine.start_pose();
         let world = Rc::new(RefCell::new(World::new(
             params,
             Body::at(start.x, start.y, start.theta),
@@ -120,23 +135,20 @@ impl Sim {
         let mut exec = Executor::default();
         exec.spawn("odometry", loc.task(clock.clone()));
 
-        // The robot's `autonomous()` path: `Bot::run_routine` from the core registry.
-        let mut bot = Bot::new(drive, loc.clone(), console);
-        exec.spawn(AUTON_TASK, async move {
-            bot.run_routine(routine).await;
-        });
+        let bot = Bot::new(drive, loc.clone(), console);
+        exec.spawn(AUTON_TASK, f(bot));
 
-        Ok(Self {
+        Self {
             world,
             time,
             console: console_state,
             loc,
             exec,
-            routine,
+            label,
             trace: Vec::new(),
             last_row_us: None,
             last_phase: "idle",
-        })
+        }
     }
 
     pub fn now_us(&self) -> u64 {

@@ -24,9 +24,10 @@ pub const INV_LOOP_DT: f64 = 1.0 / LOOP_DT;
 
 /// Which routine `autonomous()` runs (on the robot, and by default in the simulator). Options:
 /// `TEST_MOVE`, `CALIB_ALL`, `CALIB_RAMP_FWD`, `CALIB_RAMP_REV`, `CALIB_STEP_FWD`,
-/// `CALIB_STEP_REV`, `CALIB_ANG_RAMP`, `CALIB_ANG_STEP`, `CALIB_SPIN`. CALIB routines need
-/// 10-20 ft of clear floor (see `robot/src/calib.rs`) and are robot-only.
-pub const AUTON: Routine = Routine::TEST_MOVE;
+/// `CALIB_STEP_REV`, `CALIB_ANG_RAMP`, `CALIB_ANG_STEP`, `CALIB_SPIN`, `CALIB_PRINT`. CALIB
+/// routines are robot-only and run at the start of driver control instead of in auton;
+/// `CALIB_PRINT` needs a 10 ft lane, the others ~9 ft (see `robot/src/calib.rs`).
+pub const AUTON: Routine = Routine::CALIB_PRINT;
 
 // ---------------------------------------------------------------- driver control
 
@@ -69,6 +70,12 @@ pub const DRIVE_GEAR_RATIO: f64 = 0.75;
 /// Effective track width: what the drive behaves like when turning, from
 /// `Bot::measure_track_width` (tape-measured 11.25 in; skid-steer scrub makes it act wider).
 pub const DRIVE_TRACK_WIDTH_IN: f64 = 12.37;
+/// Tape-measured track width (centre of left wheels to centre of right wheels). Only used to
+/// compare with the effective width CALIB_PRINT measures.
+pub const DRIVE_TRACK_WIDTH_TAPE_IN: f64 = 11.25;
+/// Set to `true` once `DRIVE_WHEEL_DIAMETER_IN` and `DRIVE_GEAR_RATIO` have been measured on
+/// the robot (CALIB_PRINT's summary flags them as placeholders until then).
+pub const DRIVE_GEOMETRY_MEASURED: bool = false;
 /// Cartridge free speed in rpm. Must match the robot's `DRIVE_GEARSET` (Blue = 600); the robot
 /// crate checks this at compile time.
 pub const DRIVE_MOTOR_MAX_RPM: f64 = 600.0;
@@ -102,24 +109,76 @@ pub const TRAJECTORY_MAX_SAMPLES: usize = 1000;
 /// Max path speed. Tight curves are slowed further so neither wheel exceeds this.
 pub const PATH_V_MAX: f64 = 0.8 * DRIVE_FREE_SPEED_MPS;
 pub const PATH_A_MAX: f64 = 2.5;
+/// Volts the feedforward may plan to use on the busier wheel. The rest of the 12 V is headroom
+/// for Ramsete and the wheel P loop to correct with. Each trajectory is slowed (whole move) so
+/// the feedforward model (`WHEEL_K*`, `TURN_K*`) needs at most this at the tightest point of
+/// the path. Without it the profile can ask for the drive's whole 12 V top speed, and then
+/// there's nothing left to correct with.
+pub const PATH_VOLTS: f64 = 10.0;
 /// Time to ramp acceleration up or down (S-curve). 0 = plain trapezoid.
 pub const PATH_JERK_TIME_S: f64 = 0.1;
 /// Bezier handle length as a fraction of the start-to-end distance. Bigger = wider curves.
 pub const PATH_TANGENT_SCALE: f64 = 0.4;
 
+/// Reference pacing. The reference normally advances one 10 ms sample per tick. If the robot
+/// falls behind it along the path by more than `FOLLOW_LAG_START_IN`, the reference slows down,
+/// and it waits completely at `FOLLOW_LAG_STOP_IN` until the robot catches up. Without this the
+/// reference runs to the end on the clock and the move finishes wherever the robot has got to,
+/// with Ramsete's gain already near 0 (it scales with the reference speed, which is 0 at the end).
+pub const FOLLOW_LAG_START_IN: f64 = 0.5;
+pub const FOLLOW_LAG_STOP_IN: f64 = 2.0;
+/// Most the reference may be held back, as a fraction of the trajectory's own duration. After
+/// that it runs on the clock again, so a robot that's blocked can't hang the auton.
+pub const FOLLOW_MAX_HOLD: f64 = 1.0;
+
 /// WPILib Ramsete gains (b in rad^2/m^2, zeta unitless). The WPILib defaults rarely need changing.
 pub const RAMSETE_B: f64 = 2.0;
 pub const RAMSETE_ZETA: f64 = 0.7;
+/// Floor on Ramsete's gain k = 2*zeta*sqrt(omega^2 + b*v^2), in 1/s. WPILib's k goes to 0 as
+/// the reference slows to its stop, so the last stretch of every move has no along-track or
+/// heading feedback, and a robot a little behind just stops short. With the floor it keeps
+/// closing the gap at this rate. 2.0 is about the k of a 1 m/s cruise with the gains above,
+/// so it doesn't make the controller any stiffer than it already is while moving.
+pub const RAMSETE_K_MIN: f64 = 2.0;
 
-// Wheel velocity loop under Ramsete: volts = kS*sign(v) + kV*v + kA*a + kP*(v - measured).
-/// Volts to overcome static friction. Measure: the voltage where the robot just starts creeping.
+// Drive feedforward + wheel velocity loop under Ramsete. Split into a linear and an angular
+// part, which is how CALIB measures the drive (CALIB_RAMP_* / CALIB_STEP_* vs CALIB_ANG_*) and
+// how the simulator models it:
+//   V_lin = kS*sgn(v)         + kV*v         + kA*a           (path speed, m/s)
+//   V_ang = kS_ang*sgn(omega) + kV_ang*omega + kA_ang*alpha   (turn rate, rad/s clockwise)
+//   left  = V_lin + V_ang + kP*(left wheel speed error)
+//   right = V_lin - V_ang + kP*(right wheel speed error)
+// A skid-steer drive needs its own angular numbers: turning scrubs the wheels sideways, so it
+// takes more volts (and a separate static-friction kick) than two independent wheels would.
+// With a per-wheel-only model the two kS terms cancel whenever both wheels drive forward, so a
+// curve gets no static-friction help at all and the robot drives straight until a big heading
+// error builds up (SIM_AUDIT.md, Ramsete diagnosis).
+
+/// Linear kS: volts to overcome static friction driving straight. Measure: the voltage where
+/// the robot just starts creeping (CALIB_RAMP_*).
 pub const WHEEL_KS: f64 = 0.5;
-/// Volts per m/s. Starting estimate from the free speed; real robots usually need a bit more.
+/// Linear kV, volts per m/s. Starting estimate from the free speed; real robots usually need a
+/// bit more.
 pub const WHEEL_KV: f64 = 12.0 / DRIVE_FREE_SPEED_MPS;
-/// Volts per m/s^2.
+/// Linear kA, volts per m/s^2.
 pub const WHEEL_KA: f64 = 1.0;
+/// Angular kS, volts (per side, sides opposite) to start the robot turning. PLACEHOLDER:
+/// the linear kS, which is what two independent wheels would need; replace with CALIB_ANG_*.
+pub const TURN_KS: f64 = WHEEL_KS;
+/// Below this commanded turn rate (rad/s) the angular kS is scaled down linearly, so tiny
+/// heading corrections on a straight line don't flick +/- kS every tick.
+pub const TURN_KS_RAMP_RADPS: f64 = 0.1;
+/// Angular kV, volts per rad/s. PLACEHOLDER: linear kV x half track (no scrub).
+pub const TURN_KV: f64 = WHEEL_KV * HALF_TRACK_M;
+/// Angular kA, volts per rad/s^2. PLACEHOLDER: linear kA x half track (no scrub).
+pub const TURN_KA: f64 = WHEEL_KA * HALF_TRACK_M;
 /// Volts per m/s of wheel speed error.
 pub const WHEEL_KP: f64 = 2.0;
+/// Motor response lag (s): how long the applied voltage trails the command (first-order time
+/// constant). The feedforward is taken this far ahead on the reference so the volts arrive on
+/// time; uncorrected, a lag of tau overshoots every stop by about v*tau. PLACEHOLDER 0 (no
+/// lead) until CALIB_STEP_* measures it.
+pub const DRIVE_LAG_S: f64 = 0.0;
 
 // Final corrector (`Move::precise()`): one continuous move-to-pose (boomerang) after the Ramsete
 // move. Reuses DRIVE_PID (distance) and TURN_PID (angle); these set tolerance, speed and limits.
@@ -144,8 +203,14 @@ pub const CORRECT_TIMEOUT: Duration = Duration::from_secs(15);
 /// robot stalls short; too high and it chatters at the end.
 pub const CORRECT_TURN_MIN_V: f64 = 2.5;
 pub const CORRECT_DRIVE_MIN_V: f64 = 1.5;
-/// The correction ends early if the error being worked on stops shrinking for this long.
+/// The correction ends early (`Stalled`) if the robot hasn't moved at all for this long (stuck
+/// against something, or the output is below static friction)...
 pub const CORRECT_STALL_TIME: Duration = Duration::from_millis(300);
+/// ...or if the error being worked on hasn't reached a new low for this long (not converging,
+/// e.g. chattering around the target). This has to be longer than it takes momentum from the
+/// previous phase to die out: right after a phase change (or after the Ramsete move hands
+/// over at speed) the error can grow for a few hundred ms while the correction is working.
+pub const CORRECT_NO_PROGRESS_TIME: Duration = Duration::from_millis(1000);
 
 // ---------------------------------------------------------------- PID gains
 //

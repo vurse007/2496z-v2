@@ -19,6 +19,7 @@
 #[cfg(target_os = "vexos")]
 compile_error!("the simulator is host-only; it must never be built for the V5 brain");
 
+pub mod calib;
 pub mod cli;
 pub mod exec;
 pub mod hal;

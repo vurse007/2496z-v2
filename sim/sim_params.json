@@ -11,7 +11,11 @@
     "and V_ang = (V_left - V_right)/2 (clockwise positive):",
     "  V_lin = kS_lin*sgn(v) + kV_lin*v + kA_lin*a          (v in m/s, a in m/s^2)",
     "  V_ang = kS_ang*sgn(w) + kV_ang*w + kA_ang*alpha      (w in rad/s clockwise, alpha in rad/s^2)",
-    "Integrated with 1 ms substeps. Odometry only ever sees the simulated pod encoders and IMU below."
+    "Integrated with 1 ms substeps. Odometry only ever sees the simulated pod encoders and IMU below.",
+    "The controller now uses the same split (core/src/config.rs WHEEL_KS/KV/KA = linear, TURN_KS/KV/KA = angular,",
+    "DRIVE_LAG_S = motor lag). Those are still its own PLACEHOLDER guesses and deliberately NOT copied from here. With",
+    "the APPROXIMATE values below the (24, 48, 90) move ends ~7 in off on the controller's guesses and ~0.1 in when its",
+    "feedforward equals these numbers (SIM_AUDIT.md section 16): the angular kS/kV are what CALIB must measure first."
   ],
 
   "drivetrain": {

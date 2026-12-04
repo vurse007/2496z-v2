@@ -11,7 +11,7 @@ pub mod corrector;
 pub mod profile;
 pub mod trajectory;
 
-use crate::config::{self, HALF_TRACK_M, LOOP_PERIOD, PATH_A_MAX, PATH_JERK_TIME_S, PATH_V_MAX};
+use crate::config::{self, LOOP_PERIOD, PATH_A_MAX, PATH_JERK_TIME_S, PATH_V_MAX};
 use crate::display::show_track_error;
 use crate::drive::Drivetrain;
 use crate::hal::{Clock, Console, Hal};
@@ -112,11 +112,13 @@ impl Move {
 /// Owns the trajectory buffer (allocated once at boot) and runs moves.
 pub struct Follower {
     traj: Trajectory,
+    /// Feedback/feedforward numbers; `Gains::CONFIG` unless a test changes them.
+    pub gains: controller::Gains,
 }
 
 impl Follower {
     pub fn new() -> Self {
-        Self { traj: Trajectory::new() }
+        Self { traj: Trajectory::new(), gains: controller::Gains::CONFIG }
     }
 
     /// Run one move from the current pose: trajectory, then the corrector if requested.
@@ -134,7 +136,7 @@ impl Follower {
         let clock = drive.clock().clone();
         let started = clock.now();
         let target = mv.target();
-        match self.traj.path(loc.pose(), target, mv.reverse, v0, v_end, &mv.limits()) {
+        match self.traj.path(loc.pose(), target, mv.reverse, v0, v_end, &mv.limits(), &self.gains) {
             Ok(()) => {
                 console.log(format_args!(
                     "move to ({:.1}, {:.1}, {:.0} deg): {} samples, {:.2} s",
@@ -193,8 +195,10 @@ impl Follower {
         MoveReport { ramsete_end, corrector: corrector_outcome, corrector_s, end: loc.pose() }
     }
 
-    /// Track the current trajectory, one sample per 10 ms tick. `closed_loop = false` sends
-    /// only the reference v/omega (feedforward plus the wheel loop) for phase 1 testing.
+    /// Track the current trajectory, normally one sample per 10 ms tick. Closed loop, the
+    /// reference is paced to the robot (`FOLLOW_LAG_*`): it slows or waits while the robot is
+    /// behind it along the path. `closed_loop = false` sends only the reference v/omega
+    /// (feedforward plus the wheel loop) on the plain clock, for phase 1 testing.
     async fn follow<H: Hal>(
         &mut self,
         drive: &mut Drivetrain<H>,
@@ -202,11 +206,20 @@ impl Follower {
         console: &H::Console,
         closed_loop: bool,
     ) {
+        const LAG_START_M: f64 = config::FOLLOW_LAG_START_IN * config::IN_TO_M;
+        const INV_LAG_SPAN_M: f64 =
+            1.0 / ((config::FOLLOW_LAG_STOP_IN - config::FOLLOW_LAG_START_IN) * config::IN_TO_M);
         let mut ticker = Ticker::new(drive.clock(), LOOP_PERIOD);
-        for r in self.traj.samples() {
+        let last = self.traj.samples().len().saturating_sub(1) as f64;
+        // Fractional sample index, and how many ticks of holding are left.
+        let mut pos = 0.0;
+        let mut hold_left = last * config::FOLLOW_MAX_HOLD;
+        let lead_ticks = self.gains.lag_s * config::INV_LOOP_DT;
+        loop {
+            let r = &self.traj.at(pos);
             let pose = loc.pose();
             let (v, omega) =
-                if closed_loop { controller::ramsete(r, pose) } else { (r.v, r.omega) };
+                if closed_loop { controller::ramsete(&self.gains, r, pose) } else { (r.v, r.omega) };
 
             // Live tracking error on controller line 1 (best effort; skipped if the screen is busy).
             let (dx, dy) = (r.x - pose.x * config::IN_TO_M, r.y - pose.y * config::IN_TO_M);
@@ -214,14 +227,17 @@ impl Follower {
             let head = crate::angle::wrap_to_pi(r.theta - pose.theta).to_degrees();
             show_track_error(console, pos_in, head);
 
-            // Clockwise omega: turning right means the left wheel goes faster.
-            let left_target = v + omega * HALF_TRACK_M;
-            let right_target = v - omega * HALF_TRACK_M;
-            let (left_measured, right_measured) = drive.wheel_speeds_mps();
-            let (left, right) = controller::limit_volts(
-                controller::wheel_volts(left_target, r.a_left, left_measured),
-                controller::wheel_volts(right_target, r.a_right, right_measured),
-            );
+            // Feedforward from the reference `lag_s` ahead, plus this tick's Ramsete correction.
+            let lead = self.traj.at(pos + lead_ticks);
+            let ff = controller::Ff {
+                v: lead.v + (v - r.v),
+                omega: lead.omega + (omega - r.omega),
+                a: lead.a,
+                alpha: lead.alpha,
+            };
+            let (left, right, left_target, right_target) =
+                controller::drive_volts(&self.gains, (v, omega), ff, drive.wheel_speeds_mps());
+            let (left, right) = controller::limit_volts(left, right);
             drive.move_raw(left, right);
             console.probe(&Probe::Follow(FollowTick {
                 ref_x_m: r.x,
@@ -236,6 +252,28 @@ impl Follower {
                 track_err_in: pos_in,
                 track_err_deg: head,
             }));
+
+            // How far the reference is ahead of the robot along the direction of travel. At the
+            // end the travel direction is the last sample's heading (its v is 0).
+            let (sin_t, cos_t) = math::sin_cos(r.theta);
+            let backwards = r.v < 0.0 || (r.v == 0.0 && self.traj.at(pos - 1.0).v < 0.0);
+            let ahead = (dx * sin_t + dy * cos_t) * if backwards { -1.0 } else { 1.0 };
+            let rate = if closed_loop && hold_left > 0.0 {
+                (1.0 - (ahead - LAG_START_M) * INV_LAG_SPAN_M).clamp(0.0, 1.0)
+            } else {
+                1.0
+            };
+            if pos >= last {
+                // Hold the final pose while the robot is still short of it (Ramsete's k_min
+                // closes the gap), within the same hold budget.
+                if !closed_loop || ahead <= LAG_START_M || hold_left <= 0.0 {
+                    break;
+                }
+                hold_left -= 1.0;
+            } else {
+                hold_left -= 1.0 - rate;
+                pos = (pos + rate).min(last);
+            }
             ticker.tick().await;
         }
     }
