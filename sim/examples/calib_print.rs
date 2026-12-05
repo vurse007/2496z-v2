@@ -5,7 +5,11 @@
 use sim::{Options, Params};
 
 fn main() {
-    let mut p = Params::load_default().expect("sim_params.json");
+    // PARAMS=<path>: a different params file (e.g. a candidate being matched to a robot run).
+    let mut p = match std::env::var("PARAMS") {
+        Ok(path) => Params::load(std::path::Path::new(&path)).expect("PARAMS file"),
+        Err(_) => Params::load_default().expect("sim_params.json"),
+    };
     // NO_ACCEL_CAP=1: remove the traction limit, to check kA/tau on a drive that has none.
     if std::env::var("NO_ACCEL_CAP").is_ok() {
         p.motor.max_accel_mps2.value = 0.0;
@@ -24,11 +28,7 @@ fn main() {
         Some(seed) => Options { noise: true, seed, ..Options::default() },
         None => Options::default(),
     };
-    let s = sim::calib::run_print(p, &opts);
-    let mut text = String::new();
-    s.write(&mut text).unwrap();
-    for line in text.lines() {
-        println!("{line}");
-    }
+    // Prints the robot's terminal lines, summary and raw dump.
+    print!("{}", sim::calib::run_print_text(p, &opts).1);
     println!("CALIB DONE");
 }

@@ -9,7 +9,7 @@
 //! ```
 //!
 //! where V is the commanded voltage passed through a first-order lag `tau` (how long the
-//! motors take to respond to a new command).
+//! motors take to respond to a new command), the controller's `config::DRIVE_LAG_S`.
 //!
 //! - Speeds and accelerations come from **positions**, not the motors' filtered velocity
 //!   readings (which are noisy and lag): **v** from the average drive-motor encoder travel, with
@@ -22,29 +22,39 @@
 //!   only). **Velocity R^2** is how well the fit explains the ramps; **acceleration R^2** is how
 //!   well `kA*a` explains what's left of the steps once the kS/kV part is taken out (the same
 //!   two numbers WPILib SysId reports).
-//! - **tau** is the lag in 0..`TAU_MAX_S` that minimises the linear fit's error.
+//! - **tau is not fitted.** From voltage and speed alone a lag and the drive's own time constant
+//!   `kA/kV` can't be told apart: with one of them small the response is one pole either way,
+//!   and `kA + tau*kV` (the effective inertia) is all a run measures. Fitting tau too picked an
+//!   arbitrary split on the robot (three Dec 4 runs: tau 0.135-0.150 with kA 0.07-0.08, the same
+//!   ~1.0 V/(m/s^2) effective as the sim's matched tau 0.01 / kA 0.92-0.96). So tau is
+//!   `config::DRIVE_LAG_S` (assumed) and kA is fitted given it: the printed kA goes into
+//!   config.rs with that lag unchanged, and the effective inertia is printed too. See
+//!   SIM_AUDIT.md section 20.
 //! - **Effective track width** from the spin: `(left travel - right travel) / turn`, with
 //!   motor travel. Tracking-wheel offsets from the spin too: `pod travel / turn` (the
 //!   `offset_in` convention in `config.rs`).
 //!
 //! Nothing here is guessed: a value that can't be fitted from the run comes back `None`.
 
+use alloc::format;
+use alloc::string::String;
 use alloc::vec::Vec;
 use core::f64::consts::PI;
 use core::fmt::{self, Write};
 
 use super::calib::Test;
-use crate::config::{self, DRIVE_IN_PER_MOTOR_DEG, WHEEL_MPS_PER_MOTOR_RPM};
+use crate::config::{self, DRIVE_IN_PER_MOTOR_DEG};
 use crate::math;
 
 /// Central-difference half-width (samples) for velocity -> acceleration.
 pub const DERIV_TICKS: usize = 3;
+/// Longest sample interval a derivative window may span, s (2.5 loop periods: loop jitter
+/// and a single dropped row pass): a refit of a dump with dropped rows skips the windows
+/// across the gaps instead of smearing them.
+const MAX_SAMPLE_GAP_S: f64 = 2.5 * config::LOOP_DT;
 /// Moving thresholds: slower samples are left out (static friction makes them meaningless).
 const MOVING_MPS: f64 = 0.02;
 const MOVING_RADPS: f64 = 0.05;
-/// Lag search range and step.
-pub const TAU_MAX_S: f64 = 0.15;
-const TAU_STEP_S: f64 = 0.005;
 /// Least samples for a fit to count.
 const MIN_RAMP_SAMPLES: usize = 50;
 const MIN_STEP_SAMPLES: usize = 20;
@@ -75,7 +85,23 @@ pub struct Sample {
 /// One test's full log (drive phase and stop).
 pub struct Log<'a> {
     pub test: Test,
+    /// Run facing back up the lane (`PrintStep::Run { back: true }`).
+    pub back: bool,
     pub samples: &'a [Sample],
+}
+
+/// Forward vs reverse, from the straight tests run facing both ways down the lane. Volts are
+/// what each side of the comparison needs on top of the shared fit, per side of the drive.
+#[derive(Clone, Copy, Debug)]
+pub struct Direction {
+    /// Extra volts the robot needs driving forward rather than in reverse, whichever way down
+    /// the lane (the robot itself: friction, a dragging side, wiring).
+    pub robot_fwd_v: f64,
+    /// Extra volts driving down the lane rather than back up it, whichever way the robot faces
+    /// (the floor: a slope, carpet nap).
+    pub down_lane_v: f64,
+    /// `down_lane_v` as a slope, degrees (+ = the far end is higher), from the fitted kA.
+    pub slope_deg: Option<f64>,
 }
 
 /// kS/kV/kA with their fit quality.
@@ -119,6 +145,11 @@ pub struct Summary {
     /// Acceleration (m/s^2) a linear step sat flat at, if one was traction-limited.
     pub traction_limit: Option<f64>,
     pub spin: Option<Spin>,
+    /// Robot vs floor, if the straight tests ran facing both ways.
+    pub direction: Option<Direction>,
+    /// Vertical tracking wheel travel / drive-encoder travel over the straight tests (1 if the
+    /// configured wheel sizes and gear ratio agree and nothing slips).
+    pub pod_over_motor: Option<f64>,
     pub validation: Validation,
     pub battery_start: Option<f64>,
     pub battery_end: Option<f64>,
@@ -223,6 +254,7 @@ fn points(logs: &[Log], axis: Axis, tau: f64, track_in: f64) -> (Vec<Pt>, Option
             let span = s[hi].t - s[lo].t;
             let intervals = lo - 1..=hi;
             if !s[intervals.clone()].iter().all(driving)
+                || s[lo - 1..=hi + 1].windows(2).any(|w| w[1].t - w[0].t > MAX_SAMPLE_GAP_S)
                 || span.is_nan()
                 || span <= 0.0
                 || !vbar[intervals.clone()].iter().all(|v| v.is_finite())
@@ -324,25 +356,6 @@ fn fit_axis(logs: &[Log], axis: Axis, tau: f64, track_in: f64) -> Option<Ff> {
     Some(Ff { ks, kv, ka, r2_vel: r2(ramps), r2_acc: r2(steps), n_ramp, n_step })
 }
 
-/// The lag that fits the linear tests best, if they can be fitted at all.
-fn fit_tau(logs: &[Log]) -> Option<f64> {
-    let mut best: Option<(f64, f64)> = None;
-    let steps = math::round(TAU_MAX_S / TAU_STEP_S) as usize;
-    for k in 0..=steps {
-        let tau = k as f64 * TAU_STEP_S;
-        let (pts, _) = points(logs, Axis::Linear, tau, 1.0);
-        if pts.iter().filter(|p| p.step).count() < MIN_STEP_SAMPLES {
-            return None;
-        }
-        if let Some((.., sse)) = solve(&pts)
-            && best.is_none_or(|(_, b)| sse < b)
-        {
-            best = Some((tau, sse));
-        }
-    }
-    best.map(|(tau, _)| tau)
-}
-
 fn spin(logs: &[Log]) -> Option<Spin> {
     let s = logs.iter().find(|l| l.test == Test::Spin)?.samples;
     let ok = |r: &&Sample| r.pos_left_deg.is_finite() && r.pos_right_deg.is_finite() && r.imu_rotation_deg.is_finite();
@@ -366,26 +379,72 @@ fn spin(logs: &[Log]) -> Option<Spin> {
     })
 }
 
+/// Mean extra volts (in the direction of motion) each straight log needs beyond `fit`.
+fn extra_volts(log: &Log, fit: &Ff, tau: f64) -> Option<f64> {
+    let (pts, _) = points(core::slice::from_ref(log), Axis::Linear, tau, 1.0);
+    if pts.is_empty() {
+        return None;
+    }
+    let sum: f64 = pts.iter().map(|p| (p.u - (fit.ks * p.x.signum() + fit.kv * p.x + fit.ka * p.a)) * p.x.signum()).sum();
+    Some(sum / pts.len() as f64)
+}
+
+/// Robot vs floor (see `Direction`). Needs forward and reverse straight tests facing both ways.
+fn direction(logs: &[Log], fit: Option<Ff>, tau: f64) -> Option<Direction> {
+    let fit = fit?;
+    // Mean extra volts of the straight logs that drove (robot forward, facing back).
+    let group = |fwd: bool, back: bool| {
+        let v: Vec<f64> = logs
+            .iter()
+            .filter(|l| l.test.is_straight() && l.test.is_forward() == fwd && l.back == back)
+            .filter_map(|l| extra_volts(l, &fit, tau))
+            .collect();
+        (!v.is_empty()).then(|| v.iter().sum::<f64>() / v.len() as f64)
+    };
+    let (fwd_a, rev_a, fwd_b, rev_b) = (group(true, false)?, group(false, false)?, group(true, true)?, group(false, true)?);
+    // Facing down (a): forward goes down the lane. Facing back (b): reverse goes down the lane.
+    let robot_fwd_v = 0.5 * ((fwd_a + fwd_b) - (rev_a + rev_b));
+    let down_lane_v = 0.5 * ((fwd_a + rev_b) - (rev_a + fwd_b));
+    // Gravity along a slope needs kA * g * sin(angle) volts one way and gives it back the other,
+    // so down vs back differs by twice that.
+    let slope_deg = (fit.ka > 0.0).then(|| {
+        let s = (0.5 * down_lane_v / (fit.ka * 9.81)).clamp(-1.0, 1.0);
+        math::atan2(s, math::sqrt(1.0 - s * s)) * (180.0 / PI)
+    });
+    Some(Direction { robot_fwd_v, down_lane_v, slope_deg })
+}
+
+/// Vertical tracking wheel travel over drive-encoder travel, all straight tests.
+fn pod_over_motor(logs: &[Log]) -> Option<f64> {
+    let pod = config::VERTICAL_POD?;
+    let (mut p, mut m) = (0.0, 0.0);
+    for l in logs.iter().filter(|l| l.test.is_straight()) {
+        let ok = |r: &&Sample| r.vertical_deg.is_finite() && r.pos_left_deg.is_finite() && r.pos_right_deg.is_finite();
+        let (Some(a), Some(b)) = (l.samples.iter().find(ok), l.samples.iter().rev().find(ok)) else { continue };
+        p += ((b.vertical_deg - a.vertical_deg) * config::inches_per_deg(pod.wheel_diameter_in)).abs();
+        m += (0.5 * ((b.pos_left_deg - a.pos_left_deg) + (b.pos_right_deg - a.pos_right_deg)) * DRIVE_IN_PER_MOTOR_DEG).abs();
+    }
+    (m > 1.0).then(|| p / m)
+}
+
 /// Fit everything one `CALIB_PRINT` run can give.
 pub fn summarize(logs: &[Log], validation: Validation, battery: (Option<f64>, Option<f64>)) -> Summary {
-    let tau = fit_tau(logs);
-    let lag = tau.unwrap_or(0.0);
+    let lag = config::DRIVE_LAG_S; // assumed, see the module docs
     let spin = spin(logs);
     // Angular speed scale: the effective track width measured here, else config's.
     let track_in = spin.map_or(config::DRIVE_TRACK_WIDTH_IN, |s| s.track_in);
-    let linear_logs = || logs.iter().filter(|l| l.test.is_straight());
-    let max_vel_seen = linear_logs()
-        .flat_map(|l| l.samples.iter())
-        .flat_map(|r| [r.vel_left_rpm, r.vel_right_rpm])
-        .filter(|v| v.is_finite())
-        .map(|v| v.abs() * WHEEL_MPS_PER_MOTOR_RPM)
-        .reduce(f64::max);
     let (pts, traction) = points(logs, Axis::Linear, 0.0, track_in);
+    // From encoder positions (window averages), not the motors' velocity readings: one of
+    // those read 7.05 m/s on Dec 4, more than four times what the drive can do.
+    let max_vel_seen = pts.iter().map(|p| p.x.abs()).reduce(f64::max);
     let max_accel_seen = pts.iter().map(|p| p.a.abs()).reduce(f64::max);
+    let linear = fit_axis(logs, Axis::Linear, lag, track_in);
     Summary {
-        linear: fit_axis(logs, Axis::Linear, lag, track_in),
+        linear,
         angular: fit_axis(logs, Axis::Angular, lag, track_in),
-        tau_s: tau,
+        direction: direction(logs, linear, lag),
+        pod_over_motor: pod_over_motor(logs),
+        tau_s: Some(lag),
         max_vel_seen,
         max_accel_seen,
         traction_limit: traction,
@@ -470,15 +529,36 @@ impl Summary {
             }
         }
 
-        writeln!(w, "\n-- motor --")?;
-        match self.tau_s {
-            Some(t) => {
-                writeln!(w, "tau {t:.3} s   (motor response lag, best fit in 0..{TAU_MAX_S} s)")?;
-                if t >= TAU_MAX_S {
-                    writeln!(w, "WARNING: tau hit the search limit: real lag may be longer, retest")?;
+        writeln!(w, "\n-- forward vs reverse (straight tests facing both ways) --")?;
+        match self.direction {
+            Some(d) => {
+                writeln!(w, "robot: forward needs {:+.2} V vs reverse   (the robot itself)", d.robot_fwd_v)?;
+                match d.slope_deg {
+                    Some(a) => writeln!(w, "floor: down the lane needs {:+.2} V vs back   (slope ~{a:+.2} deg, + = far end higher)", d.down_lane_v)?,
+                    None => writeln!(w, "floor: down the lane needs {:+.2} V vs back", d.down_lane_v)?,
                 }
             }
-            None => writeln!(w, "tau {NOT_MEASURED}")?,
+            None => writeln!(w, "{NOT_MEASURED} (needs the straight tests facing both ways)")?,
+        }
+        match self.pod_over_motor {
+            Some(r) => {
+                writeln!(w, "tracking wheel / drive encoders: {r:.3} over the straight tests")?;
+                if (r - 1.0).abs() > 0.02 {
+                    writeln!(w, "  (not 1: a wheel diameter or the gear ratio in config.rs is off, or the drive wheels slip;")?;
+                    writeln!(w, "   tape the validation straight to tell which one is right)")?;
+                }
+            }
+            None => writeln!(w, "tracking wheel / drive encoders: {NOT_MEASURED}")?,
+        }
+
+        writeln!(w, "\n-- motor --")?;
+        let lag = self.tau_s.unwrap_or(0.0);
+        writeln!(w, "tau {lag:.3} s   (config DRIVE_LAG_S, assumed: a lag can't be told from inertia, kA is fitted given it)")?;
+        for (name, f, unit) in [("linear", self.linear, "V/(m/s^2)"), ("angular", self.angular, "V/(rad/s^2)")] {
+            if let Some(f) = f {
+                let eff = f.ka + lag * f.kv;
+                writeln!(w, "{name} effective inertia kA + tau*kV = {eff:.3} {unit}   (time constant {:.3} s)", eff / f.kv)?;
+            }
         }
         match self.max_vel_model() {
             Some(m) => writeln!(w, "max velocity {m:.3} m/s  ((12 V - kS)/kV from the linear fit)")?,
@@ -490,7 +570,7 @@ impl Summary {
         match (self.traction_limit, self.max_accel_seen) {
             (Some(a), _) => {
                 writeln!(w, "max acceleration {a:.2} m/s^2  (TRACTION LIMIT: the 7 V step sat flat here, wheels slipping)")?;
-                writeln!(w, "  that stretch was left out of the kA/tau fit, so kA/tau come from the rest of the step")?;
+                writeln!(w, "  that stretch was left out of the kA fit, so kA comes from the rest of the step")?;
             }
             (None, Some(a)) => writeln!(
                 w,
@@ -541,4 +621,124 @@ impl Summary {
         cst(w, "DRIVE_LAG_S", self.tau_s)?;
         writeln!(w, "{}", "=".repeat(bar.len()))
     }
+}
+
+/// "Moving" threshold for `quick_summary`'s breakaway-voltage estimate, motor rpm.
+const QUICK_MOVING_RPM: f64 = 5.0;
+
+/// Two short lines of rough numbers for one test (the controller screen and the terminal end
+/// line): breakaway volts and top speed for ramps; last rpm, t63 and steady rpm for steps;
+/// degrees turned and motor degrees for the spin. A quick look only, not the fit.
+pub fn quick_summary(test: Test, samples: &[Sample]) -> (String, String) {
+    let both = |r: &Sample| {
+        let v = 0.5 * (r.vel_left_rpm.abs() + r.vel_right_rpm.abs());
+        v.is_finite().then_some(v)
+    };
+    let known = |v: f64| v.is_finite().then_some(v);
+    // Drive phase only: samples with a nonzero command.
+    let drive: Vec<&Sample> = samples.iter().filter(|r| r.volts_left != 0.0 || r.volts_right != 0.0).collect();
+    match test {
+        Test::RampFwd | Test::RampRev | Test::AngRamp => {
+            let breakaway = drive.iter().find(|r| both(r).is_some_and(|v| v > QUICK_MOVING_RPM));
+            let top = drive.last();
+            (
+                breakaway.map_or("kS ? (no motion)".into(), |r| format!("kS~{:.2}V", r.volts_left.abs())),
+                top.and_then(|r| both(r).map(|v| format!("{v:.0}rpm @{:.1}V", r.volts_left.abs())))
+                    .unwrap_or_else(|| "rpm ?".into()),
+            )
+        }
+        Test::StepFwd | Test::StepRev | Test::AngStep => {
+            // Steady speed: average of the last 0.5 s of the drive phase; t63: time to 63% of it.
+            let tail: Vec<f64> = drive.iter().rev().take(50).filter_map(|r| both(r)).collect();
+            if tail.is_empty() {
+                return ("rpm ?".into(), "t63 ?".into());
+            }
+            let steady = tail.iter().sum::<f64>() / tail.len() as f64;
+            let t63 = drive.iter().find(|r| both(r).is_some_and(|v| v >= 0.63 * steady)).map(|r| r.t);
+            let (l, r) = drive.last().map_or((f64::NAN, f64::NAN), |r| (r.vel_left_rpm, r.vel_right_rpm));
+            (
+                format!("L{:.0} R{:.0} rpm", l.abs(), r.abs()),
+                t63.map_or("t63 ?".into(), |t| format!("t63 {t:.2}s ss{steady:.0}")),
+            )
+        }
+        Test::Spin => {
+            let (first, last) = (drive.first(), drive.last());
+            let turned = match (first.and_then(|r| known(r.imu_rotation_deg)), last.and_then(|r| known(r.imu_rotation_deg))) {
+                (Some(a), Some(b)) => format!("turned {:.1}deg", b - a),
+                _ => "turned ?".into(),
+            };
+            let motor = match (first, last) {
+                (Some(a), Some(b)) => {
+                    let (l, r) = (b.pos_left_deg - a.pos_left_deg, b.pos_right_deg - a.pos_right_deg);
+                    if l.is_finite() && r.is_finite() { format!("motor L{l:.0} R{r:.0}") } else { "motor deg ?".into() }
+                }
+                _ => "motor deg ?".into(),
+            };
+            (turned, motor)
+        }
+    }
+}
+
+/// `CALIB_PRINT`'s raw dump (after the summary): `RAW BEGIN ...`, then per log a header
+/// `RAW <label> <rows>` (`label` = the test name, `_BACK` facing back up the lane) and `rows`
+/// lines of `raw_row`, then `RAW END`. Every `RAW_EVERY`th sample (all of them: the fit
+/// differentiates positions twice, and decimating biases kA). `sim::refit` reads it back.
+///
+/// The terminal link can drop bytes (seen Dec 4 over a slow link: ~85% of rows lost, lines
+/// spliced together), so every row carries its log's index and a checksum and stands alone:
+/// the reader keeps the rows that check out and the fit skips windows across the gaps.
+pub const RAW_EVERY: usize = 1;
+pub const RAW_COLUMNS: &str = "log:t,vl,vr,pos_l,pos_r,imu,vert,horiz*xor";
+
+/// `RAW` header label for a log.
+pub fn raw_label(test: Test, back: bool) -> String {
+    if back { format!("{}_BACK", test.name()) } else { String::from(test.name()) }
+}
+
+/// One raw line: `log:t,volts_left,volts_right,pos_left_deg,pos_right_deg,imu_deg,vertical_deg,
+/// horizontal_deg*XX` (`log` = index of the log in run order, motor degrees, pod raw degrees,
+/// `NaN` if missing; `XX` = hex XOR of the bytes before `*`).
+pub fn raw_row(log: usize, r: &Sample) -> String {
+    let body = format!(
+        "{log}:{:.3},{:.2},{:.2},{:.3},{:.3},{:.3},{:.3},{:.3}",
+        r.t, r.volts_left, r.volts_right, r.pos_left_deg, r.pos_right_deg, r.imu_rotation_deg, r.vertical_deg, r.horizontal_deg
+    );
+    let sum = xor(&body);
+    format!("{body}*{sum:02X}")
+}
+
+fn xor(s: &str) -> u8 {
+    s.bytes().fold(0, |a, b| a ^ b)
+}
+
+/// `raw_row` read back: `(log, sample)`, or `None` if the line is damaged (checksum, column
+/// count, numbers). Velocities are not in the dump (`NaN`); the fit uses positions.
+pub fn parse_raw_row(line: &str) -> Option<(usize, Sample)> {
+    let (body, sum) = line.trim().split_once('*')?;
+    if sum.len() != 2 || u8::from_str_radix(sum, 16).ok()? != xor(body) {
+        return None;
+    }
+    let (log, cols) = body.split_once(':')?;
+    let mut v = [0.0; 8];
+    let mut it = cols.split(',');
+    for x in v.iter_mut() {
+        *x = it.next()?.parse().ok()?;
+    }
+    if it.next().is_some() {
+        return None;
+    }
+    let [t, vl, vr, pl, pr, imu, vert, horiz] = v;
+    let sample = Sample {
+        t,
+        volts_left: vl,
+        volts_right: vr,
+        vel_left_rpm: f64::NAN,
+        vel_right_rpm: f64::NAN,
+        pos_left_deg: pl,
+        pos_right_deg: pr,
+        imu_rotation_deg: imu,
+        vertical_deg: vert,
+        horizontal_deg: horiz,
+    };
+    Some((log.parse().ok()?, sample))
 }

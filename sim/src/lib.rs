@@ -26,6 +26,7 @@ pub mod hal;
 pub mod headless;
 pub mod params;
 pub mod physics;
+pub mod refit;
 pub mod rng;
 pub mod sim;
 pub mod trace;

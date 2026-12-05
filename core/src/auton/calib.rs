@@ -1,100 +1,9 @@
-//! The autonomous routine registry: every routine `autonomous()` can run, picked with
-//! `config::AUTON`. The robot and the simulator both dispatch through this list, so the sim
-//! can only ever run what the robot's `autonomous()` runs.
-//!
-//! The CALIB routines' test definitions live here too (pure data); the runner that drives them
-//! and logs to the SD card is robot-only (`robot/src/calib.rs`, which documents the tests).
+//! The CALIB routines' test definitions (pure data). The routine list itself is in
+//! `autons.rs`; the runner that drives these tests is robot-only (`robot/src/calib.rs`, which
+//! documents them).
 
 use crate::localization::Pose;
 use crate::time::Duration;
-
-/// Every autonomous routine, picked by name with `config::AUTON`.
-#[allow(non_camel_case_types, reason = "names match how routines are referred to: CALIB_ALL etc.")]
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Routine {
-    /// The simple test move to (24, 48, 90 deg), result shown on the controller.
-    TEST_MOVE,
-    /// Drivetrain calibration (see robot/src/calib.rs; needs a ~9 ft straight lane).
-    CALIB_ALL,
-    CALIB_RAMP_FWD,
-    CALIB_RAMP_REV,
-    CALIB_STEP_FWD,
-    CALIB_STEP_REV,
-    CALIB_ANG_RAMP,
-    CALIB_ANG_STEP,
-    CALIB_SPIN,
-    /// Every CALIB test with slow ramps and long steps, kept inside one 10 ft lane
-    /// (`Profile::PRINT`), then a straight 48 in and a 90 deg turn to check against a tape. Fits
-    /// kS/kV/kA, tau and track width on the brain and prints them to the terminal
-    /// (`cargo v5 terminal`). Terminal only: no SD card needed.
-    CALIB_PRINT,
-}
-
-impl Routine {
-    pub const ALL: [Self; 10] = [
-        Self::TEST_MOVE,
-        Self::CALIB_ALL,
-        Self::CALIB_RAMP_FWD,
-        Self::CALIB_RAMP_REV,
-        Self::CALIB_STEP_FWD,
-        Self::CALIB_STEP_REV,
-        Self::CALIB_ANG_RAMP,
-        Self::CALIB_ANG_STEP,
-        Self::CALIB_SPIN,
-        Self::CALIB_PRINT,
-    ];
-
-    pub const fn name(self) -> &'static str {
-        match self {
-            Self::TEST_MOVE => "TEST_MOVE",
-            Self::CALIB_ALL => "CALIB_ALL",
-            Self::CALIB_RAMP_FWD => "CALIB_RAMP_FWD",
-            Self::CALIB_RAMP_REV => "CALIB_RAMP_REV",
-            Self::CALIB_STEP_FWD => "CALIB_STEP_FWD",
-            Self::CALIB_STEP_REV => "CALIB_STEP_REV",
-            Self::CALIB_ANG_RAMP => "CALIB_ANG_RAMP",
-            Self::CALIB_ANG_STEP => "CALIB_ANG_STEP",
-            Self::CALIB_SPIN => "CALIB_SPIN",
-            Self::CALIB_PRINT => "CALIB_PRINT",
-        }
-    }
-
-    /// Look a routine up by name, ignoring case.
-    pub fn from_name(name: &str) -> Option<Self> {
-        Self::ALL.into_iter().find(|r| r.name().eq_ignore_ascii_case(name))
-    }
-
-    /// The calibration run this routine is, or `None` if it isn't CALIB.
-    pub const fn calib(self) -> Option<CalibRun> {
-        match self {
-            Self::TEST_MOVE => None,
-            Self::CALIB_ALL => Some(CalibRun::All),
-            Self::CALIB_PRINT => Some(CalibRun::Print),
-            Self::CALIB_RAMP_FWD => Some(CalibRun::One(Test::RampFwd)),
-            Self::CALIB_RAMP_REV => Some(CalibRun::One(Test::RampRev)),
-            Self::CALIB_STEP_FWD => Some(CalibRun::One(Test::StepFwd)),
-            Self::CALIB_STEP_REV => Some(CalibRun::One(Test::StepRev)),
-            Self::CALIB_ANG_RAMP => Some(CalibRun::One(Test::AngRamp)),
-            Self::CALIB_ANG_STEP => Some(CalibRun::One(Test::AngStep)),
-            Self::CALIB_SPIN => Some(CalibRun::One(Test::Spin)),
-        }
-    }
-
-    /// Runs only on the robot (CALIB writes its CSVs to the SD card).
-    pub const fn robot_only(self) -> bool {
-        self.calib().is_some()
-    }
-
-    /// The pose the routine sets odometry to when it starts (where to place the robot).
-    /// Must match the `loc.reset(..)` at the top of the routine.
-    pub const fn start_pose(self) -> Pose {
-        match self {
-            Self::TEST_MOVE => Pose::ORIGIN,
-            // CALIB never resets odometry; it's open-loop.
-            _ => Pose::ORIGIN,
-        }
-    }
-}
 
 /// What a CALIB routine runs.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -139,26 +48,99 @@ pub struct Profile {
 pub enum Travel {
     /// Each test cuts after this many inches from where it started.
     PerTest(f64),
-    /// Every test stays in one lane: lane position 0 is where the routine started, forward
-    /// tests cut at `+length`, reverse tests cut at 0. The robot coasts a little past either end
-    /// after the cut, so the floor needs a margin beyond the lane (see `LANE_MARGIN_IN`).
+    /// Every test stays in one lane (`Lane`): position 0 is where the routine started, `length`
+    /// the far end. A test heading down the lane cuts at `length`, one heading back cuts at 0,
+    /// whichever way the robot faces. The robot coasts a little past either end after the cut,
+    /// so the floor needs a margin beyond the lane (see `LANE_MARGIN_IN`).
     Lane(f64),
 }
 
 impl Travel {
     /// Whether a straight test should cut the motors now. `moved_in`: travel since this test
-    /// started; `lane_in`: travel since the routine started (forward positive).
-    pub fn cut(self, test: Test, moved_in: f64, lane_in: f64) -> bool {
+    /// started; `lane_in`: position along the lane (`Lane::pos`); `back`: the robot faces back
+    /// up the lane (toward 0), so its forward tests head toward 0.
+    pub fn cut(self, test: Test, moved_in: f64, lane_in: f64, back: bool) -> bool {
         if !test.is_straight() {
             return false;
         }
         match self {
             Self::PerTest(max) => moved_in.abs() >= max,
-            Self::Lane(length) if test.is_forward() => lane_in >= length,
+            Self::Lane(length) if test.is_forward() != back => lane_in >= length,
             Self::Lane(_) => lane_in <= 0.0,
         }
     }
 }
+
+/// The lane on the field: where the routine started and which way is "down the lane".
+#[derive(Clone, Copy, Debug)]
+pub struct Lane {
+    pub origin: Pose,
+}
+
+impl Lane {
+    /// Position along the lane (inches from the start, down the lane positive) of odometry pose
+    /// `p`.
+    pub fn pos(&self, p: Pose) -> f64 {
+        let (s, c) = crate::math::sin_cos(self.origin.theta);
+        (p.x - self.origin.x) * s + (p.y - self.origin.y) * c
+    }
+
+    /// The field point `at_in` down the lane from the start.
+    pub fn point(&self, at_in: f64) -> (f64, f64) {
+        let (s, c) = crate::math::sin_cos(self.origin.theta);
+        (self.origin.x + at_in * s, self.origin.y + at_in * c)
+    }
+
+    /// Heading (radians) facing down the lane, or back up it.
+    pub fn heading(&self, back: bool) -> f64 {
+        if back { self.origin.theta + core::f64::consts::PI } else { self.origin.theta }
+    }
+}
+
+/// One step of `CALIB_PRINT`.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum PrintStep {
+    /// Run a test, facing down the lane (`back = false`) or back up it.
+    Run { test: Test, back: bool },
+    /// Ramsete to this lane position, keeping the way the robot faces (`back`); drives in
+    /// reverse when the point is behind it. Ends stopped.
+    Go { lane_in: f64, back: bool },
+    /// Turn in place to face down the lane or back up it.
+    Face { back: bool },
+    /// The two validation moves (Ramsete straight 48 in, 90 deg point turn), from lane 0
+    /// facing down the lane.
+    Validate,
+}
+
+/// Lane middle: the in-place tests run here, with room to spin.
+pub const LANE_MID_IN: f64 = 30.0;
+
+/// `CALIB_PRINT`'s whole sequence. The straight tests run twice, facing down the lane and then
+/// facing back up it, so a floor slope (which helps one way down the lane and hurts the other)
+/// can be told apart from the robot driving differently forward and in reverse. Facing back,
+/// the reverse tests go first so the robot heads down the lane first, as when facing down.
+pub const PRINT_PLAN: [PrintStep; 17] = {
+    use PrintStep::{Face, Go, Run, Validate};
+    [
+        Run { test: Test::RampFwd, back: false },
+        Run { test: Test::RampRev, back: false },
+        Run { test: Test::StepFwd, back: false },
+        Run { test: Test::StepRev, back: false },
+        Go { lane_in: LANE_MID_IN, back: false },
+        Run { test: Test::AngRamp, back: false },
+        Run { test: Test::AngStep, back: false },
+        Run { test: Test::Spin, back: false },
+        Face { back: true },
+        Go { lane_in: 0.0, back: true },
+        Run { test: Test::RampRev, back: true },
+        Run { test: Test::RampFwd, back: true },
+        Run { test: Test::StepRev, back: true },
+        Run { test: Test::StepFwd, back: true },
+        Go { lane_in: 0.0, back: true },
+        Face { back: false },
+        Validate,
+    ]
+};
 
 /// `CALIB_PRINT` floor budget, inches. Total floor needed along the lane is
 /// `LANE_MARGIN_IN + ROBOT_LENGTH_IN + LANE_IN + LANE_MARGIN_IN` = 120 in (10 ft).
@@ -179,7 +161,8 @@ impl Profile {
         travel: Travel::PerTest(72.0),
     };
     /// `CALIB_PRINT`: slow 1 V/s ramps (better kS/kV) and 3 s steps everywhere, every straight
-    /// test kept inside one `LANE_IN` lane, so the whole routine fits in 10 ft of floor.
+    /// test kept inside one `LANE_IN` lane, so the whole routine fits in 10 ft of floor
+    /// (`PRINT_PLAN`).
     pub const PRINT: Self = Self {
         linear_ramp_v_per_s: 1.0,
         ang_ramp_v_per_s: 1.0,
@@ -224,6 +207,11 @@ impl Test {
             Self::AngStep => "CALIB_ANG_STEP",
             Self::Spin => "CALIB_SPIN",
         }
+    }
+
+    /// The test named `name` (`CALIB_RAMP_FWD` etc.), ignoring case.
+    pub fn from_name(name: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|t| t.name().eq_ignore_ascii_case(name))
     }
 
     pub const fn file(self) -> &'static str {

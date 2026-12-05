@@ -400,6 +400,33 @@ fn layer10() {
     }
 }
 
+/// The Dec 4 runs' VALIDATE_STRAIGHT ended 0.77 in (first run) and 1.51 in (third run) past
+/// 48 in by odometry, with the feedforward config.rs had then. Same move, same feedforward,
+/// on the measured plant: does the sim overshoot too?
+fn layer12() {
+    println!("\n== 12. Dec 4 VALIDATE_STRAIGHT with that run's config feedforward ==");
+    let dec4 = Gains { ks: 1.333, kv: 6.138, ka: 0.92, ks_ang: 2.125, kv_ang: 1.056, ka_ang: 0.20, lag_s: 0.01, ..g() };
+    mv(params(), STRAIGHT, dec4).line("straight 48, Dec 4 config FF (robot: +0.77, +1.51 in)");
+    mv(params(), STRAIGHT, g()).line("straight 48, current config FF");
+}
+
+/// The two friction models (sim_params.json `friction.*`): axis-wise (default) and coupled
+/// side scrub, fitted to the robot's open-loop drift. They agree on straights and in-place
+/// turns and disagree on curves; a curve on the robot decides which one the sim should use.
+fn layer13() {
+    println!("\n== 13. friction model: axis-wise vs coupled scrub (fitted to the drift), config FF ==");
+    let coupled = || {
+        let mut p = params();
+        p.friction.scrub_fade_m.value = 0.8;
+        p
+    };
+    let test_move = Move::to(50.0, 50.0, 45.0);
+    for (name, m) in [("straight 48", STRAIGHT), ("curve (24, 48, 90)", CURVE), ("TEST_MOVE (50, 50, 45)", test_move)] {
+        mv(params(), m, g()).line(&format!("{name}, axis-wise"));
+        mv(coupled(), m, g()).line(&format!("{name}, coupled scrub 0.8 m"));
+    }
+}
+
 fn layer11() {
     println!("\n== 11. how exact CALIB has to be: FF = plant x scale, curve (24, 48, 90) ==");
     for scale in [0.5, 0.75, 0.9, 1.1, 1.25] {
@@ -430,7 +457,8 @@ fn main() {
         return trace_move(m, w.contains('p'));
     }
     let which: Option<u32> = std::env::args().nth(1).and_then(|a| a.parse().ok());
-    let layers: [fn(); 11] = [layer1, layer2, layer3, layer4, layer5, layer6, layer7, layer8, layer9, layer10, layer11];
+    let layers: [fn(); 13] =
+        [layer1, layer2, layer3, layer4, layer5, layer6, layer7, layer8, layer9, layer10, layer11, layer12, layer13];
     for (i, f) in layers.iter().enumerate() {
         if which.is_none_or(|w| w as usize == i + 1) {
             f();

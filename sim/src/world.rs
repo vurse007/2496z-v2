@@ -39,6 +39,8 @@ pub struct World {
     pub body: Body,
     /// Volts the code last commanded per side (0 after `brake()`).
     pub cmd: [f64; 2],
+    /// Side braked in `Coast` mode (`brake()`), until the next `set_voltage`.
+    pub coasting: [bool; 2],
     pub now_us: u64,
     /// True accumulated sensor quantities (before sampling noise).
     motor_deg: [f64; 2],
@@ -69,6 +71,7 @@ impl World {
             model,
             body: start,
             cmd: [0.0; 2],
+            coasting: [true; 2],
             now_us: 0,
             motor_deg: [0.0; 2],
             pod_deg: [0.0; 2],
@@ -103,7 +106,11 @@ impl World {
         while self.now_us < target_us {
             let dt_us = PHYSICS_DT_US.min(target_us - self.now_us);
             let dt = dt_us as f64 * 1e-6;
-            let step = self.body.step(&self.model, self.cmd[0], self.cmd[1], dt);
+            let step = if self.coasting == [true; 2] {
+                self.body.coast(&self.model, dt)
+            } else {
+                self.body.step(&self.model, self.cmd[0], self.cmd[1], dt)
+            };
 
             // Drive motor encoders: wheel surface travel -> motor degrees (true geometry).
             self.motor_deg[0] += step.left_m * self.motor_deg_per_m;

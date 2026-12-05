@@ -1,5 +1,5 @@
 //! Command-line flags shared by `sim` and `viz`. Every flag is optional; with none, both run
-//! `v2_core::config::AUTON` (the routine the robot's `autonomous()` runs) at 1x, seed 42,
+//! `AUTON` (core/src/autons.rs) (the routine the robot's `autonomous()` runs) at 1x, seed 42,
 //! noise off.
 
 use std::path::PathBuf;
@@ -14,7 +14,7 @@ usage: cargo run -p sim [-- options]          opens the visualizer and runs the 
        cargo run -p sim --bin viz             visualizer, waiting for Run Auto
 
 All options are overrides; the defaults are what the no-argument run uses.
-  --auton <name>      routine from the auton registry (default: config::AUTON)
+  --auton <name>      routine from the auton registry (default: the selected AUTON)
   --seed <n>          RNG seed for sensor noise (default 42)
   --noise             turn on the sensor noise from the params file (default off)
   --trace <file.csv>  also write the full 10 ms trace as CSV
@@ -27,7 +27,7 @@ headless only: --max-time <s> (30), --tail <s> (0.5), --print-every <s> (0.1, 0 
 visualizer checks: --debug, --start-at <s>, --screenshot <file.png> [--frames <n>]";
 
 pub struct Args {
-    /// `None` = `config::AUTON`.
+    /// `None` = `AUTON` (core/src/autons.rs).
     pub auton: Option<String>,
     pub seed: u64,
     pub noise: bool,
@@ -111,7 +111,7 @@ impl Args {
         Ok(a)
     }
 
-    /// The routine to run: `--auton`, else `config::AUTON`.
+    /// The routine to run: `--auton`, else `AUTON` (core/src/autons.rs).
     pub fn routine(&self) -> Result<Routine, String> {
         match &self.auton {
             Some(name) => sim::routine_named(name),
@@ -130,8 +130,8 @@ impl Args {
 
 /// `--list`: the registry, marking what the sim can run and the default.
 pub fn print_list() {
-    for r in Routine::ALL {
-        let default = if r == v2_core::config::AUTON { "  <- config::AUTON (default)" } else { "" };
+    for &r in Routine::ALL {
+        let default = if r == v2_core::autons::AUTON { "  <- selected (autons.rs)" } else { "" };
         let note = if r.robot_only() { "robot only (SD card)" } else { "runs in sim" };
         println!("{:<15} {note}{default}", r.name());
     }

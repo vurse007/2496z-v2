@@ -7,10 +7,9 @@
 
 use core::f64::consts::PI;
 
-use crate::auton::Routine;
 use crate::pid::PidConfig;
 use crate::time::Duration;
-
+//lebron
 // ---------------------------------------------------------------- timing
 
 /// Every control loop (driver and auton motions) runs on this fixed period.
@@ -22,12 +21,8 @@ pub const INV_LOOP_DT: f64 = 1.0 / LOOP_DT;
 
 // ---------------------------------------------------------------- autonomous
 
-/// Which routine `autonomous()` runs (on the robot, and by default in the simulator). Options:
-/// `TEST_MOVE`, `CALIB_ALL`, `CALIB_RAMP_FWD`, `CALIB_RAMP_REV`, `CALIB_STEP_FWD`,
-/// `CALIB_STEP_REV`, `CALIB_ANG_RAMP`, `CALIB_ANG_STEP`, `CALIB_SPIN`, `CALIB_PRINT`. CALIB
-/// routines are robot-only and run at the start of driver control instead of in auton;
-/// `CALIB_PRINT` needs a 10 ft lane, the others ~9 ft (see `robot/src/calib.rs`).
-pub const AUTON: Routine = Routine::CALIB_PRINT;
+// Which routine `autonomous()` runs is `AUTON` in `autons.rs` (re-exported here).
+pub use crate::autons::AUTON;
 
 // ---------------------------------------------------------------- driver control
 
@@ -51,31 +46,36 @@ pub struct PodConfig {
 }
 
 // Both pods are set, so odometry uses them and not the drive motors.
-// PLACEHOLDERS: set wheel size / offset to match the robot. Check:
-//   - spin in place: x/y on the controller should stay near 0 (else fix the offsets)
-// 2 in for the vertical pod is v1's placeholder value.
+// Wheel diameter 2.0 in: CHECKED on the robot, Dec 4, 2026: TEST_MOVE's end pose by odometry
+// matched the tape measure (and the pods read 0.984 of the drive encoders on straights). Offsets
+// APPROXIMATED from the turn tests of two CALIB_PRINT runs (Dec 4, 2026; pod travel on IMU angle,
+// least squares). The turning centre moves with turn speed, so a spin alone
+// gives different numbers (0.10 / 0.19-0.52); see SIM_AUDIT.md section 21.
+// Check: spin in place, x/y on the controller should stay near 0.
 
 /// Forward/backward tracking wheel.
-pub const VERTICAL_POD: Option<PodConfig> = Some(PodConfig { wheel_diameter_in: 2.0, offset_in: 0.0 });
+pub const VERTICAL_POD: Option<PodConfig> = Some(PodConfig { wheel_diameter_in: 2.0, offset_in: 0.02 });
 
 /// Sideways tracking wheel.
-pub const HORIZONTAL_POD: Option<PodConfig> = Some(PodConfig { wheel_diameter_in: 2.0, offset_in: 0.0 });
+pub const HORIZONTAL_POD: Option<PodConfig> = Some(PodConfig { wheel_diameter_in: 2.0, offset_in: 0.12 });
 
 /// Drive wheel geometry. Used by the Ramsete wheel velocity loop (and by odometry only in the
 /// motor fallback, `VERTICAL_POD = None`).
-/// PLACEHOLDERS: rampage-v3's values, not measured on this robot. Measure before tuning.
+/// MEASURED Dec 4, 2026: 2.75 in wheels. The 0.75 ratio is checked by the encoders: tracking
+/// wheel / drive-encoder travel over CALIB_PRINT's straight tests is 0.984 with these numbers.
 pub const DRIVE_WHEEL_DIAMETER_IN: f64 = 2.75;
 /// Wheel revolutions per motor revolution.
 pub const DRIVE_GEAR_RATIO: f64 = 0.75;
-/// Effective track width: what the drive behaves like when turning, from
-/// `Bot::measure_track_width` (tape-measured 11.25 in; skid-steer scrub makes it act wider).
-pub const DRIVE_TRACK_WIDTH_IN: f64 = 12.37;
+/// Effective track width: what the drive behaves like when turning (tape-measured 11.25 in;
+/// skid-steer scrub makes it act wider). MEASURED: CALIB_SPIN in CALIB_PRINT, Dec 4, 2026 (12.32 in
+/// both complete runs; sim/calib_runs/2026-12-04c_calib_print.txt, SIM_AUDIT.md section 20).
+pub const DRIVE_TRACK_WIDTH_IN: f64 = 12.32;
 /// Tape-measured track width (centre of left wheels to centre of right wheels). Only used to
 /// compare with the effective width CALIB_PRINT measures.
 pub const DRIVE_TRACK_WIDTH_TAPE_IN: f64 = 11.25;
 /// Set to `true` once `DRIVE_WHEEL_DIAMETER_IN` and `DRIVE_GEAR_RATIO` have been measured on
 /// the robot (CALIB_PRINT's summary flags them as placeholders until then).
-pub const DRIVE_GEOMETRY_MEASURED: bool = false;
+pub const DRIVE_GEOMETRY_MEASURED: bool = true;
 /// Cartridge free speed in rpm. Must match the robot's `DRIVE_GEARSET` (Blue = 600); the robot
 /// crate checks this at compile time.
 pub const DRIVE_MOTOR_MAX_RPM: f64 = 600.0;
@@ -99,7 +99,7 @@ pub const HALF_TRACK_M: f64 = DRIVE_TRACK_WIDTH_IN * IN_TO_M * 0.5;
 /// Wheel surface speed per motor rpm (motor.velocity() reports rpm at the cartridge output).
 pub const WHEEL_MPS_PER_MOTOR_RPM: f64 =
     PI * DRIVE_WHEEL_DIAMETER_IN * IN_TO_M * DRIVE_GEAR_RATIO / 60.0;
-/// Theoretical no-load wheel speed at 12 V (~1.65 m/s with the placeholder geometry).
+/// Theoretical no-load wheel speed at 12 V (~1.65 m/s).
 pub const DRIVE_FREE_SPEED_MPS: f64 = DRIVE_MOTOR_MAX_RPM * WHEEL_MPS_PER_MOTOR_RPM;
 
 /// Biggest trajectory, in 10 ms samples (10 s). Allocated once at boot, never per move.
@@ -154,31 +154,36 @@ pub const RAMSETE_K_MIN: f64 = 2.0;
 // curve gets no static-friction help at all and the robot drives straight until a big heading
 // error builds up (SIM_AUDIT.md, Ramsete diagnosis).
 
-/// Linear kS: volts to overcome static friction driving straight. Measure: the voltage where
-/// the robot just starts creeping (CALIB_RAMP_*).
-pub const WHEEL_KS: f64 = 0.5;
-/// Linear kV, volts per m/s. Starting estimate from the free speed; real robots usually need a
-/// bit more.
-pub const WHEEL_KV: f64 = 12.0 / DRIVE_FREE_SPEED_MPS;
-/// Linear kA, volts per m/s^2.
-pub const WHEEL_KA: f64 = 1.0;
-/// Angular kS, volts (per side, sides opposite) to start the robot turning. PLACEHOLDER:
-/// the linear kS, which is what two independent wheels would need; replace with CALIB_ANG_*.
-pub const TURN_KS: f64 = WHEEL_KS;
+// MEASURED with CALIB_PRINT, Dec 4, 2026, third run (sim/calib_runs/2026-12-04c_calib_print.txt,
+// SIM_AUDIT.md section 20). kV/kA are in m/s with the measured wheel geometry above.
+
+/// Linear kS: volts to overcome friction driving straight (ramp fit, R^2 0.997, all four
+/// ramps; forward and reverse need the same within 0.06 V).
+pub const WHEEL_KS: f64 = 1.279;
+/// Linear kV, volts per m/s.
+pub const WHEEL_KV: f64 = 6.265;
+/// Linear kA, volts per m/s^2, given DRIVE_LAG_S (a lag and kA can't be told apart from a run:
+/// the fit trades one for the other). Matched to the 7 V steps' travel at 1 s and 2 s, t63
+/// 0.22 s and 3.66 m/s^2 peak (the sim with these numbers reproduces all four).
+pub const WHEEL_KA: f64 = 1.28;
+/// Angular kS, volts (per side, sides opposite) to start the robot turning (angular ramp
+/// fit, R^2 0.963). Higher than the linear kS: turning scrubs the wheels sideways.
+pub const TURN_KS: f64 = 2.21;
 /// Below this commanded turn rate (rad/s) the angular kS is scaled down linearly, so tiny
 /// heading corrections on a straight line don't flick +/- kS every tick.
 pub const TURN_KS_RAMP_RADPS: f64 = 0.1;
-/// Angular kV, volts per rad/s. PLACEHOLDER: linear kV x half track (no scrub).
-pub const TURN_KV: f64 = WHEEL_KV * HALF_TRACK_M;
-/// Angular kA, volts per rad/s^2. PLACEHOLDER: linear kA x half track (no scrub).
-pub const TURN_KA: f64 = WHEEL_KA * HALF_TRACK_M;
+/// Angular kV, volts per rad/s.
+pub const TURN_KV: f64 = 1.038;
+/// Angular kA, volts per rad/s^2, given DRIVE_LAG_S (matched to CALIB_ANG_STEP's t63 0.21 s,
+/// the same in both complete runs).
+pub const TURN_KA: f64 = 0.20;
 /// Volts per m/s of wheel speed error.
 pub const WHEEL_KP: f64 = 2.0;
 /// Motor response lag (s): how long the applied voltage trails the command (first-order time
 /// constant). The feedforward is taken this far ahead on the reference so the volts arrive on
-/// time; uncorrected, a lag of tau overshoots every stop by about v*tau. PLACEHOLDER 0 (no
-/// lead) until CALIB_STEP_* measures it.
-pub const DRIVE_LAG_S: f64 = 0.0;
+/// time; uncorrected, a lag of tau overshoots every stop by about v*tau. ASSUMED 0.01: a run
+/// can't measure it separately from kA (CALIB_PRINT fits kA given this value).
+pub const DRIVE_LAG_S: f64 = 0.01;
 
 // Final corrector (`Move::precise()`): one continuous move-to-pose (boomerang) after the Ramsete
 // move. Reuses DRIVE_PID (distance) and TURN_PID (angle); these set tolerance, speed and limits.

@@ -2,17 +2,18 @@
 
 Runs the robot's own `v2-core` code against a differential-drive model. It can only run routines
 from core's auton registry (`v2_core::auton::Routine`, the list the robot's `autonomous()`
-dispatches), and by default runs `v2_core::config::AUTON`. Odometry only sees simulated tracking
+dispatches), and by default runs `AUTON` (core/src/autons.rs). Odometry only sees simulated tracking
 wheels and IMU. All physics numbers are in `sim_params.json` and are **PLACEHOLDERS** until the
 CALIB auton (`robot/src/calib.rs`) has been run and fitted.
 
 ```bash
-cargo run -p sim                       # window: runs config::AUTON at 1x, seed 42, noise off
+cargo run -p sim                       # window: runs AUTON at 1x, seed 42, noise off
 cargo run -p sim -- --headless         # same run, no window, trace table on stdout
-cargo run -p sim --bin viz             # window on config::AUTON at its start pose; press Run Auto
+cargo run -p sim --bin viz             # window on AUTON at its start pose; press Run Auto
 cargo test --workspace
 cargo run -p sim --example diagnose    # Ramsete/corrector layer-by-layer diagnosis (SIM_AUDIT.md §16); `-- N` for one layer
-cargo run -p sim --example calib_print # CALIB_PRINT tests on the sim physics: checks the on-brain fitter recovers sim_params.json
+cargo run -p sim --example calib_print # CALIB_PRINT on the sim physics, printing the robot's terminal lines: compare with sim/calib_runs/*.txt
+cargo run -p sim --example refit -- calib.txt # refit a saved CALIB_PRINT terminal capture (its RAW dump) with the current fitter
 ```
 
 Every flag is an optional override; the defaults are the no-argument run:

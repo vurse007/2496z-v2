@@ -103,18 +103,13 @@ pub const PARK_ADI_PORT: u8 = 8; // H
 //   D-pad left (press)            flipper piston toggle
 //   D-pad right (press)           park piston toggle
 
-#[expect(dead_code, reason = "driver control is commented out while calibrating (robot.rs)")]
 pub const LIFT_UP_V: f64 = 12.0;
-#[expect(dead_code, reason = "driver control is commented out while calibrating (robot.rs)")]
 pub const LIFT_DOWN_V: f64 = -6.0;
 /// Lift voltage while R1 is held. R1 overrides L1/L2 for the lift, like in v1.
 #[expect(dead_code, reason = "documented as the R1 lift voltage, but `Robot::driver` has never used it (see SIM_AUDIT.md)")]
 pub const LIFT_DOWN_WITH_CLAW_V: f64 = -7.0;
-#[expect(dead_code, reason = "driver control is commented out while calibrating (robot.rs)")]
 pub const CLAW_OPEN_V: f64 = 12.0;
-#[expect(dead_code, reason = "driver control is commented out while calibrating (robot.rs)")]
 pub const CLAW_CLOSE_V: f64 = -7.0;
-#[expect(dead_code, reason = "driver control is commented out while calibrating (robot.rs)")]
 pub const TOGGLES_V: f64 = 12.0;
 
 // ---------------------------------------------------------------- PID gains

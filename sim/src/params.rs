@@ -44,6 +44,35 @@ pub struct MotorP {
     pub max_accel_mps2: P,
 }
 
+/// Drive motors in `Coast` brake mode (`DRIVE_BRAKE`): after `brake()` the motors are open
+/// circuit, so the robot slows only by friction (constant deceleration), not by back-EMF.
+#[derive(Clone, Debug, Deserialize)]
+pub struct Coast {
+    pub linear_decel_mps2: P,
+    pub angular_decel_radps2: P,
+}
+
+/// Forward vs reverse (CALIB_PRINT runs the straight tests facing both ways to separate them).
+#[derive(Clone, Debug, Deserialize)]
+pub struct Direction {
+    /// Extra linear volts the robot needs driving forward rather than in reverse.
+    pub linear_fwd_extra_v: P,
+    /// Floor slope, degrees, uphill toward field +Y.
+    pub floor_slope_deg: P,
+}
+
+/// How friction splits between the sides and the axes (see `physics.rs`).
+#[derive(Clone, Debug, Deserialize)]
+pub struct Friction {
+    /// Volts less friction on the left side than the right (half each way): the left side
+    /// runs ahead in open loop, forward and in reverse.
+    pub left_easier_v: P,
+    /// Length (m) over which side scrub fades while the robot rolls forward: the scrub torque is
+    /// `(kS_ang - kS_lin) * w*L / |(v, w*L)|`. 0 = no coupling: a separate static-friction kS on
+    /// the linear and angular axes.
+    pub scrub_fade_m: P,
+}
+
 #[derive(Clone, Debug, Deserialize)]
 pub struct Pods {
     pub vertical_wheel_diameter_in: P,
@@ -78,6 +107,9 @@ pub struct Params {
     pub linear: Ff,
     pub angular: Ff,
     pub motor: MotorP,
+    pub coast: Coast,
+    pub direction: Direction,
+    pub friction: Friction,
     pub pods: Pods,
     pub sensors: Sensors,
     pub noise: Noise,
@@ -117,7 +149,8 @@ impl Params {
             }
         }
         for (name, p) in self.all() {
-            if !p.value.is_finite() || (p.value < 0.0 && !name.ends_with("_offset_in")) {
+            let signed = name.ends_with("_offset_in") || name.starts_with("direction.") || name == "friction.left_easier_v";
+            if !p.value.is_finite() || (p.value < 0.0 && !signed) {
                 return Err(format!("sim_params.json: {name} = {} is not allowed", p.value));
             }
         }
@@ -139,6 +172,12 @@ impl Params {
             ("motor.tau_s", &self.motor.tau_s),
             ("motor.max_vel_mps", &self.motor.max_vel_mps),
             ("motor.max_accel_mps2", &self.motor.max_accel_mps2),
+            ("coast.linear_decel_mps2", &self.coast.linear_decel_mps2),
+            ("coast.angular_decel_radps2", &self.coast.angular_decel_radps2),
+            ("direction.linear_fwd_extra_v", &self.direction.linear_fwd_extra_v),
+            ("direction.floor_slope_deg", &self.direction.floor_slope_deg),
+            ("friction.left_easier_v", &self.friction.left_easier_v),
+            ("friction.scrub_fade_m", &self.friction.scrub_fade_m),
             ("pods.vertical_wheel_diameter_in", &self.pods.vertical_wheel_diameter_in),
             ("pods.vertical_offset_in", &self.pods.vertical_offset_in),
             ("pods.horizontal_wheel_diameter_in", &self.pods.horizontal_wheel_diameter_in),
@@ -152,6 +191,37 @@ impl Params {
             ("noise.motor_rpm_std", &self.noise.motor_rpm_std),
             ("visual.robot_size_in", &self.visual.robot_size_in),
         ]
+    }
+
+    /// `sim_params.json` with the drivetrain set to the approximate Dec 1, 2026 plant that the
+    /// controller and fitter tests were written against (a 60 ms motor lag, a 3 m/s^2 traction
+    /// limit the 7 V step hits). Pod offsets stay as measured (they match `config.rs`, as the
+    /// pods always have in the tests). Tests pin their plant with this so a new robot measurement in
+    /// `sim_params.json` doesn't silently change what they test; the measured plant has its own
+    /// test (`sim_reproduces_the_dec_4_robot_run`).
+    pub fn test_plant() -> Result<Self, String> {
+        let mut p = Self::load_default()?;
+        for (param, v) in [
+            (&mut p.linear.kS, 0.9),
+            (&mut p.linear.kV, 8.2),
+            (&mut p.linear.kA, 0.8),
+            (&mut p.angular.kS, 1.2),
+            (&mut p.angular.kV, 1.8),
+            (&mut p.angular.kA, 0.3),
+            (&mut p.motor.tau_s, 0.06),
+            (&mut p.motor.max_vel_mps, 1.45),
+            (&mut p.motor.max_accel_mps2, 3.0),
+            (&mut p.drivetrain.track_width_in, 12.37),
+            (&mut p.coast.linear_decel_mps2, 0.0), // 0 = coast like 0 V, as the Dec 1 sim did
+            (&mut p.coast.angular_decel_radps2, 0.0),
+            (&mut p.direction.linear_fwd_extra_v, 0.0),
+            (&mut p.direction.floor_slope_deg, 0.0),
+            (&mut p.friction.left_easier_v, 0.0),
+            (&mut p.friction.scrub_fade_m, 0.0),
+        ] {
+            param.value = v;
+        }
+        Ok(p)
     }
 
     pub fn placeholders(&self) -> Vec<&'static str> {

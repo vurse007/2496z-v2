@@ -1,4 +1,4 @@
-//! `cargo run -p sim`: opens the visualizer and runs `config::AUTON` (the routine the robot's
+//! `cargo run -p sim`: opens the visualizer and runs `AUTON` (core/src/autons.rs) (the routine the robot's
 //! `autonomous()` runs) at 1x, seed 42, noise off. `--headless` does the same run without a
 //! window and prints the trace to stdout. All flags are optional overrides (`--help`).
 

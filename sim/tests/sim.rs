@@ -15,7 +15,7 @@ fn csv(sim: &Sim) -> String {
     sim.trace.iter().map(trace::Row::csv_line).collect::<Vec<_>>().join("\n")
 }
 
-/// `config::AUTON`, or `TEST_MOVE` while `AUTON` is a robot-only CALIB routine.
+/// `AUTON`, or `TEST_MOVE` while `AUTON` is a robot-only CALIB routine.
 fn default_routine() -> Routine {
     sim::sim::default_routine().unwrap_or(Routine::TEST_MOVE)
 }
@@ -24,8 +24,8 @@ fn default_routine() -> Routine {
 fn no_flags_means_config_auton_seed_42_noise_off() {
     let args = cli::Args::default();
     assert_eq!(args.routine(), sim::sim::default_routine());
-    if !v2_core::config::AUTON.robot_only() {
-        assert_eq!(args.routine().unwrap(), v2_core::config::AUTON);
+    if !v2_core::autons::AUTON.robot_only() {
+        assert_eq!(args.routine().unwrap(), v2_core::autons::AUTON);
     }
     assert_eq!((args.seed, args.noise, args.speed, args.headless), (42, false, 1.0, false));
     assert!(args.trace.is_none());

@@ -45,12 +45,12 @@ impl Default for Options {
 
 /// Routines the sim can run: everything in the registry except the robot-only CALIB ones.
 pub fn runnable() -> impl Iterator<Item = Routine> {
-    Routine::ALL.into_iter().filter(|r| !r.robot_only())
+    Routine::ALL.iter().copied().filter(|r| !r.robot_only())
 }
 
-/// The routine `autonomous()` runs (`v2_core::config::AUTON`), if the sim can run it.
+/// The routine `autonomous()` runs (`AUTON` (core/src/autons.rs)), if the sim can run it.
 pub fn default_routine() -> Result<Routine, String> {
-    check(config::AUTON)
+    check(v2_core::autons::AUTON)
 }
 
 /// `name` from the registry, if the sim can run it.

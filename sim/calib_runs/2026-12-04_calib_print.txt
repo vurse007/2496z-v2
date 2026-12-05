@@ -1,0 +1,130 @@
+# CALIB_PRINT on the real robot, Dec 4, 2026 (cargo v5 terminal, driver control, slot 2).
+# Source of the MEASURED values in sim/sim_params.json; compare a sim run against it with
+#   cargo run -p sim --example calib_print > sim.txt   (then diff the per-test lines by eye)
+Driver!
+CALIB_PRINT: WARNING needs a clear, flat 10 ft lane. Put the robot's BACK 21 in from one end,
+CALIB_PRINT: facing down the lane. It drives 60 in forward and back (coasting up to ~21 in
+CALIB_PRINT: past either end), spins in place, then drives 48 in. Stand clear. Starting in 3 s.
+CALIB_RAMP_FWD start 3.18 s
+CALIB_RAMP_FWD t=1.0 s volts=(1.00, 1.00) travel=0.0 in
+CALIB_RAMP_FWD t=2.0 s volts=(2.00, 2.00) travel=0.1 in
+CALIB_RAMP_FWD t=3.0 s volts=(3.00, 3.00) travel=4.7 in
+CALIB_RAMP_FWD t=4.0 s volts=(4.00, 4.00) travel=18.2 in
+CALIB_RAMP_FWD t=5.0 s volts=(5.00, 5.00) travel=36.4 in
+CALIB_RAMP_FWD end 9.21 s (travel limit) pose (4.03, 59.92) in, 8.5 deg
+CALIB_RAMP_FWD start 3.18 s, end 9.21 s | kS~0.26V | 258rpm @6.0V
+CALIB_RAMP_REV start 11.28 s
+CALIB_RAMP_REV t=1.0 s volts=(-1.00, -1.00) travel=-0.0 in
+CALIB_RAMP_REV t=2.0 s volts=(-2.00, -2.00) travel=-0.7 in
+CALIB_RAMP_REV t=3.0 s volts=(-3.00, -3.00) travel=-7.3 in
+CALIB_RAMP_REV t=4.0 s volts=(-4.00, -4.00) travel=-20.7 in
+CALIB_RAMP_REV t=5.0 s volts=(-5.00, -5.00) travel=-40.2 in
+CALIB_RAMP_REV t=6.0 s volts=(-6.00, -6.00) travel=-65.6 in
+CALIB_RAMP_REV end 17.53 s (travel limit) pose (-1.34, 0.03) in, 1.2 deg
+CALIB_RAMP_REV start 11.28 s, end 17.53 s | kS~0.39V | 282rpm @6.1V
+CALIB_STEP_FWD start 19.60 s
+CALIB_STEP_FWD t=1.0 s volts=(7.00, 7.00) travel=28.7 in
+CALIB_STEP_FWD t=2.0 s volts=(7.00, 7.00) travel=63.9 in
+CALIB_STEP_FWD end 21.96 s (travel limit) pose (4.00, 60.17) in, 9.4 deg
+CALIB_STEP_FWD start 19.60 s, end 21.96 s | L340 R329 rpm | t63 0.18s ss332
+CALIB_STEP_REV start 24.03 s
+CALIB_STEP_REV t=1.0 s volts=(-7.00, -7.00) travel=-28.6 in
+CALIB_STEP_REV t=2.0 s volts=(-7.00, -7.00) travel=-64.6 in
+CALIB_STEP_REV end 26.44 s (travel limit) pose (-3.95, 0.27) in, 1.3 deg
+CALIB_STEP_REV start 24.03 s, end 26.44 s | L347 R346 rpm | t63 0.21s ss347
+CALIB_ANG_RAMP start 28.51 s
+CALIB_ANG_RAMP t=1.0 s volts=(1.00, -1.00) travel=0.0 in
+CALIB_ANG_RAMP t=2.0 s volts=(2.00, -2.00) travel=0.0 in
+CALIB_ANG_RAMP t=3.0 s volts=(3.00, -3.00) travel=0.0 in
+CALIB_ANG_RAMP t=4.0 s volts=(4.00, -4.00) travel=0.2 in
+CALIB_ANG_RAMP t=5.0 s volts=(5.00, -5.00) travel=0.4 in
+CALIB_ANG_RAMP t=6.0 s volts=(6.00, -6.00) travel=0.0 in
+CALIB_ANG_RAMP t=7.0 s volts=(7.00, -7.00) travel=-0.2 in
+CALIB_ANG_RAMP t=8.0 s volts=(8.00, -8.00) travel=-0.4 in
+CALIB_ANG_RAMP t=9.0 s volts=(9.00, -9.00) travel=-0.4 in
+CALIB_ANG_RAMP t=10.0 s volts=(10.00, -10.00) travel=-0.7 in
+CALIB_ANG_RAMP end 38.66 s (10 s timeout) pose (-3.10, -15.75) in, 116.7 deg
+CALIB_ANG_RAMP start 28.51 s, end 38.66 s | kS~0.15V | 417rpm @10.0V
+CALIB_ANG_STEP start 40.73 s
+CALIB_ANG_STEP t=1.0 s volts=(7.00, -7.00) travel=0.1 in
+CALIB_ANG_STEP t=2.0 s volts=(7.00, -7.00) travel=0.5 in
+CALIB_ANG_STEP t=3.0 s volts=(7.00, -7.00) travel=0.1 in
+CALIB_ANG_STEP end 43.88 s (done) pose (-3.48, -15.42) in, -112.0 deg
+CALIB_ANG_STEP start 40.73 s, end 43.88 s | L274 R259 rpm | t63 0.21s ss267
+CALIB_SPIN start 45.95 s
+CALIB_SPIN t=1.0 s volts=(4.00, -4.00) travel=0.2 in
+CALIB_SPIN t=2.0 s volts=(4.00, -4.00) travel=0.3 in
+CALIB_SPIN t=3.0 s volts=(4.00, -4.00) travel=0.6 in
+CALIB_SPIN end 49.89 s (turned 360) pose (-3.25, -15.93) in, -60.7 deg
+CALIB_SPIN imu heading start Some(2458.791904802388) deg, end Some(2819.3137144808143) deg
+CALIB_SPIN start 45.95 s, end 49.89 s | turned 360.5deg | motor L2335 R-2017
+VALIDATE: turning back to the start heading 0.0 deg (down the lane)
+VALIDATE_STRAIGHT start 54.56 s: Ramsete straight 48 in (mark the start)
+move to (0.0, 48.0, 0 deg): 156 samples, 1.56 s
+  done in 1.70 s at (0.36, 48.77, 0.2 deg): off by 0.85 in, -0.2 deg
+VALIDATE_STRAIGHT end 56.26 s pose (0.36, 48.77) in, 0.2 deg | tape it: should be 48.0 in
+VALIDATE_TURN start 58.26 s: point turn 90 deg clockwise
+VALIDATE_TURN end 59.02 s pose (0.83, 49.04) in, 90.2 deg | turned 89.8 deg
+CALIB_PRINT: all tests done (terminal only, nothing written to SD); fitting...
+=================== CALIB_PRINT SUMMARY ===================
+battery: 13.07 V at start, 12.96 V at end
+
+-- geometry (config.rs; CALIB does not measure these) --
+wheel_diameter_in  2.750   PLACEHOLDER: measure it on the robot
+gear_ratio         0.7500   PLACEHOLDER: measure it on the robot
+  (linear kV/kA and the effective track width below are in these units: if wheel
+   diameter or gear ratio change, re-run the fit)
+
+-- track width --
+tape        11.25 in   (config DRIVE_TRACK_WIDTH_TAPE_IN)
+effective   12.32 in   (spin, 366.9 deg turned)
+vertical pod offset    +0.11 in  (+ = left of centre)
+horizontal pod offset  +0.05 in  (+ = forward of centre)
+
+-- linear feedforward (fitted from this run) --
+kS 1.333 V   kV 6.138 V/(m/s)   kA -0.004 V/(m/s^2)
+R^2 velocity 0.998 (ramps, n=820)   R^2 acceleration -0.010 (steps, n=435)
+WARNING: linear acceleration R^2 -0.010 < 0.2: kA unreliable, retest
+WARNING: linear fit has a negative/zero term: data is bad, retest
+
+-- angular feedforward (fitted from this run) --
+kS 2.125 V   kV 1.056 V/(rad/s)   kA 0.002 V/(rad/s^2)
+R^2 velocity 0.976 (ramps, n=758)   R^2 acceleration -0.107 (steps, n=293)
+WARNING: angular acceleration R^2 -0.107 < 0.2: kA unreliable, retest
+
+-- motor --
+tau 0.150 s   (motor response lag, best fit in 0..0.15 s)
+WARNING: tau hit the search limit: real lag may be longer, retest
+max velocity 1.738 m/s  ((12 V - kS)/kV from the linear fit)
+  fastest wheel speed seen in this run: 1.036 m/s
+max acceleration 3.66 m/s^2  (peak seen in the steps, not traction-limited: a lower bound on the limit)
+
+-- validation (compare with a tape measure) --
+straight 48 in: odometry says (0.36, 48.77) in, 0.2 deg. Tape the real distance.
+turn 90 deg: IMU turned 89.8 deg. Check against the floor/tile lines.
+
+-- paste into sim/sim_params.json ("value"; set "status": "MEASURED") --
+drivetrain.track_width_in  12.3207
+linear.kS                  1.3328
+linear.kV                  6.1378
+linear.kA                  -0.0044
+angular.kS                 2.1254
+angular.kV                 1.0556
+angular.kA                 0.0024
+motor.tau_s                0.1500
+motor.max_vel_mps          1.7379
+motor.max_accel_mps2       3.6570
+pods.vertical_offset_in    0.1145
+pods.horizontal_offset_in  0.0534
+
+-- paste into core/src/config.rs --
+pub const DRIVE_TRACK_WIDTH_IN: f64 = 12.3207;
+pub const WHEEL_KS: f64 = 1.3328;
+pub const WHEEL_KV: f64 = 6.1378;
+pub const WHEEL_KA: f64 = -0.0044;
+pub const TURN_KS: f64 = 2.1254;
+pub const TURN_KV: f64 = 1.0556;
+pub const TURN_KA: f64 = 0.0024;
+pub const DRIVE_LAG_S: f64 = 0.1500;
+===========================================================
+CALIB DONE

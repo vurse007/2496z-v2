@@ -17,7 +17,7 @@ pub mod calib;
 pub mod fit;
 pub mod tests;
 
-pub use calib::Routine;
+pub use crate::autons::Routine;
 
 use crate::drive::Drivetrain;
 use crate::hal::{Clock, Hal};
@@ -50,28 +50,6 @@ impl<H: Hal> Bot<H> {
         let report = self.motion.run_move(&mut self.drive, &self.loc, &mv, &self.console, 0.0, 0.0).await;
         self.drive.stop();
         report
-    }
-
-    /// Run a routine from the registry, as `autonomous()` does. Returns `false` (doing nothing)
-    /// for a robot-only routine (CALIB): the robot crate runs those itself.
-    pub async fn run_routine(&mut self, routine: Routine) -> bool {
-        match routine {
-            Routine::TEST_MOVE => self.test_move().await,
-            _ => return false,
-        }
-        true
-    }
-
-    /// `TEST_MOVE`: the simple test auton.
-    pub async fn test_move(&mut self) {
-        // Track-width test: swap this in when the drivetrain changes.
-        // self.measure_track_width().await;
-
-        // Simple test auton: drive from the origin to (24, 48) facing 90 deg, then show the
-        // result on the controller.
-        self.loc.reset(Pose::ORIGIN);
-        let report = self.go(Move::to(50.0, 50.0, 45.0)).await;
-        self.show_report(&report).await;
     }
 }
 

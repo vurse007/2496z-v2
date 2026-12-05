@@ -240,7 +240,7 @@ indirection). Adding the sim changed it by 0 bytes (`cargo tree -p v2-2496z` has
 
 - **Curved moves under-turn**: see §16 (diagnosed and fixed in the controller's structure; the
   remaining error is the unmeasured feedforward numbers).
-- `BrakeMode::Coast` is modelled as 0 V into the same drive model; the real coast-down will differ
+- `BrakeMode::Coast` was modelled as 0 V into the same drive model; the real coast-down will differ (fixed in section 18: the robot coasts 13-20 in where 0 V stopped in ~4)
   (the CALIB stop phase records it).
 - Not modelled: battery sag, IMU calibration time, wheel slip beyond the optional noise term,
   motor current limits, collisions/field walls.
@@ -333,7 +333,7 @@ the same kS applies while moving.
 
 `Routine::CALIB_PRINT` (robot-only) reuses the CALIB runner in `robot/src/calib.rs`: every test
 with `Profile::PRINT` (1 V/s ramps, 7 V / 3 s steps, all straight tests inside one 60 in lane so the run fits 10 ft of floor, 10 s hard limit), then a
-Ramsete straight 48 in and a 90° point turn, 2 s stops between. Same SD-card CSVs as before, a
+Ramsete straight 48 in and a 90° point turn, 2 s stops between. Terminal only (no SD card; it runs at the start of driver control), a
 terminal line at the start/end of each test, then `v2_core::auton::fit` fits on the brain and
 prints a summary block (kS/kV/kA linear + angular with R², τ, max velocity/acceleration,
 effective vs tape track width, pod offsets, paste-ready `sim_params.json` / `config.rs` lines),
@@ -345,3 +345,298 @@ The fitter is checked against the sim (`cargo run -p sim --example calib_print`,
 it into kA. It works from encoder positions (not the motors' filtered velocity) and gets the
 turn rate from the encoders over the spin-measured effective track width, because
 differentiating the IMU every 10 ms turned its noise into a 16% kS / 55% kA error.
+
+## 18. Measured physics (CALIB_PRINT on the robot, Dec 4, 2026)
+
+The robot's terminal output is saved in `sim/calib_runs/2026-12-04_calib_print.txt`. Every
+drivetrain value in `sim_params.json` now comes from it; each entry's `source` says how.
+
+| param | value | status | from |
+|---|---|---|---|
+| linear kS / kV | 1.333 V / 6.138 V/(m/s) | MEASURED | ramp fit, R² 0.998 |
+| linear kA | 0.92 V/(m/s²) | MATCHED | see "lag vs inertia" below; kA/kV = 0.15 s |
+| angular kS / kV | 2.125 V / 1.056 V/(rad/s) | MEASURED | angular ramp fit, R² 0.976 |
+| angular kA | 0.20 V/(rad/s²) | MATCHED | CALIB_ANG_STEP t63 0.21 s, ss 267 rpm |
+| motor tau | 0.01 s | MATCHED | below what the run resolves (0-0.01 s reproduce it) |
+| max accel | 3.66 m/s² | MEASURED | peak in the 7 V steps (uncapped model: 6.2; uncapped sim peaks 4.8) |
+| max vel | 1.65 m/s | DERIVED | 600 rpm x 0.75 x pi x 2.75 in free speed (fit extrapolates 1.74) |
+| track width | 12.32 in effective | MEASURED | spin, 366.9° (tape 11.25 in) |
+| coast | 0.85 m/s², 14.2 rad/s² | MEASURED | four straight coasts of 13-20 in; the spin's 6.4° coast |
+| pod offsets | +0.11 in / +0.05 in | MEASURED | spin |
+
+Wheel diameter, gear ratio and the pods' wheel diameters are still PLACEHOLDER; kV/kA are in
+those units. The 48 in validation straight read 48.77 in on odometry and was not taped.
+
+**Lag vs inertia.** From voltage and speed alone, a motor lag `tau` and the drive's own time
+constant `kA/kV` can't be told apart: the response `1/((tau s + 1)(kA/kV s + 1))` is symmetric
+in them. The robot's fitter took the swapped branch (tau 0.150 at its search limit, kA -0.004).
+A sim with kA = 0.92 (kA/kV = 0.15 s), tau = 0.01 and the 3.66 m/s² cap reproduces that exact
+printout (tau 0.150, kA -0.04, peak 3.66) and the steps' t63 and steady rpm, while a true
+lag-only drive (tau 0.15, kA 0) peaks at 4.8 m/s² instead of 3.66. Physically the V5 motor
+responds within ~10 ms and a ~7 kg drive's kA/kV is ~0.13-0.15 s, so the sim uses the inertia
+branch. The fitter now does too: of the lags that fit within 5% of the best, it takes the
+shortest with kA > 0, searching 0-0.25 s (`fit_does_not_swap_lag_and_inertia` fails on the old
+fitter). On the matched sim it gives back kA 0.939, tau 0.025.
+
+**Coast.** `DRIVE_BRAKE` is `Coast`: after `stop()` the motors are open circuit. The sim used to
+brake against back-EMF (0 V), stopping in ~4 in; the robot coasted 13-20 in after each straight
+test (v²/2d = 0.70-1.12 m/s², mean 0.85). `Body::coast` now slows the robot at the measured
+friction decelerations when both sides are braked. The 21 in lane margin held, but only just:
+the 7 V step forward coasted ~20 in.
+
+**Checking it.** `cargo run -p sim --example calib_print` prints the robot's terminal lines on
+the sim. On the measured params it matches the robot run within: ramp travel 1-3 in per second,
+step t63 0.18 s (robot 0.18/0.21), step steady 337 rpm (robot 332 fwd / 347 rev), angular step
+t63 0.21 s / 263 rpm (robot 0.21 / 267), spin 3.75 s (robot 3.94), and the fit's kS/kV within
+2%. `sim_reproduces_the_dec_4_robot_run` pins this. The fitter and follower tests now run on a
+fixed plant (`Params::test_plant()`, the Dec 1 approximate values) so a new measurement doesn't
+change what they test.
+
+**Not modelled (seen in the run).**
+- Forward is ~4% slower than reverse (steps 332 vs 347 rpm; ramps ~0.25 V more kS forward).
+  That's either the robot or a floor slope of ~0.8°, and one run can't tell. Running CALIB_PRINT
+  again facing the other way down the lane would settle it. The sim uses the average.
+- Driving forward, the left side runs ~3% faster (step L340 R329 rpm): heading drifted ~8° over
+  60 in open loop, with reverse symmetric. The sim's linear/angular split has angular stiction
+  (kS 2.1 V), so it can't drift from a small side imbalance. Closed loop, Ramsete takes it out.
+- In the spin the left motors turned 2335° vs the right's 2017° (16% more): the robot turns
+  about a point right of centre, or the left side scrubs more.
+- Below ~2 V the robot barely moves (0.1 in at 2 V forward); the linear kS is the moving fit.
+
+**Controller on the measured plant.** Before the update below, the controller's feedforward
+(`config.rs` WHEEL_K*, TURN_K*, DRIVE_LAG_S) was its own placeholder guess. On the measured
+sim:
+- `TEST_MOVE` (50, 50, 45°) ends 16.7 in off with the config feedforward, and 0.21 in with the
+  feedforward set to the measured values.
+- The (24, 48, 90°) curve ends 8.6 in off (0.97 in with `.precise()`, after 7.4 s), and 0.09 in
+  in 2.9 s with measured feedforward.
+- Two of the corrector's 24 test starts end 1.03-1.1 in from the target. It settles inside
+  1 in, then the robot coasts. `CORRECT_DRIVE_MIN_V` (1.5 V) is barely above the measured
+  linear kS (1.33 V, ~1.45 forward).
+
+**config.rs updated (Dec 4, 2026).** At the user's request, `WHEEL_KS/KV/KA` = 1.333 / 6.138 /
+0.92, `TURN_KS/KV/KA` = 2.125 / 1.056 / 0.20, `DRIVE_LAG_S` = 0.01 and `DRIVE_TRACK_WIDTH_IN` =
+12.32. These are the measured drive numbers, not tuned gains (b, zeta, kP, PID unchanged). On
+the measured sim `TEST_MOVE` now ends 0.21 in off (max tracking error 0.21 in) and the
+(24, 48, 90°) curve 0.09 in. The corrector doesn't use the feedforward: still 2/24 starts end
+1.01-1.03 in off after coasting past its 1 in tolerance.
+
+## 19. Fixes after the Dec 4 run, and a better CALIB_PRINT for the rerun
+
+No gains tuned and no auton changed. The fitter, corrector and calibration plan changed.
+Each change has a test.
+
+**Corrector: 2/24 starts ended ~1.03 in off.** There were two causes:
+- **Pod offsets.** `config.rs` had them at 0, but the run measured 0.11 / 0.05 in. On a pivot
+  that is an odometry error, so the corrector was chasing a pose that wasn't there.
+  `VERTICAL_POD` / `HORIZONTAL_POD` `offset_in` are now the measured values.
+- **Settling.** The corrector settled while the robot was still rolling. It now also needs the
+  wheels under `SETTLED_MPS` (0.02 m/s) before it calls the move done.
+  `follower::corrector_*` now runs on both plants, and all 24 starts converge on each.
+
+**Fitter: lag and inertia swapped.** The step response `1/((tau s+1)(kA/kV s+1))` is
+symmetric in tau and kA/kV. The fitter took the wrong branch (tau 0.150 at the search limit,
+kA −0.004). Changes:
+- tau now searches 0–0.25 s.
+- Among fits within 5% (`TAU_TIE`) of the best with kA > 0, it takes the shortest lag.
+- `fit_does_not_swap_lag_and_inertia` fails on the old fitter and passes now.
+- The sim's matched kA 0.92 / tau 0.01 stands. Expect the rerun's printed fit to agree.
+
+**Coast.** `brake()` is open-circuit on the robot, so the sim now coasts at constant friction
+deceleration (`coast` in sim_params.json) instead of braking on back-EMF.
+
+**CALIB_PRINT plan (`PRINT_PLAN`, 17 steps).**
+1. Ramps and steps facing down the lane.
+2. Drive to mid-lane (`LANE_MID_IN` 30 in).
+3. Angular ramp, angular step and spin.
+4. Turn around and go back to the start.
+5. The same straight tests again facing back up the lane (`CALIB_*_BACK`).
+6. Turn back down the lane and run the validation.
+
+The straight tests now stop by lane position from odometry (`Lane`), so both directions fit
+in 10 ft.
+
+**New in the summary.**
+- **Forward vs reverse:**
+  - `robot_fwd_v` = ½((fwd_a+fwd_b)−(rev_a+rev_b)), the robot's own asymmetry.
+  - `down_lane_v` = ½((fwd_a+rev_b)−(rev_a+fwd_b)), the floor.
+  - Slope = asin(½·down_lane_v/(kA·g)).
+  - Both feed sim_params.json `direction` (`linear_fwd_extra_v`, `floor_slope_deg`), which
+    is NOT_MEASURED until the rerun. `fit_separates_robot_asymmetry_from_floor_slope` checks
+    it recovers 0.3 V / 0.8° from the sim.
+- **Tracking wheel / drive encoders:** a ratio over the straight tests. It warns if the ratio
+  is more than 2% off 1, which means a wheel diameter or gear ratio is wrong.
+
+**Raw dump and refit.**
+- After the summary, CALIB_PRINT prints every sample between `RAW BEGIN` and `RAW END`:
+  `t,vl,vr,pos_l,pos_r,imu,vert,horiz`, 3 decimals, about 7,000 lines.
+- Paced at 5 lines per 20 ms, it takes about 30 s.
+- `cargo run -p sim --example refit -- calib.txt` refits a saved capture with the current
+  fitter, so fitter changes can be checked on the real data without another run.
+- Full rate and 3 decimals are needed. At 20 ms or 0.1° the twice-differentiated acceleration
+  is too noisy, and kA comes out 27–48% low.
+- `refit_of_the_raw_dump_matches_the_on_run_fit` checks the round trip.
+- `sim::calib::run_print_text` gives the sim's version of the terminal text.
+
+**Second run (Dec 4, `sim/calib_runs/2026-12-04b_calib_print.txt`).**
+
+The per-test lines arrived intact. The summary and about 85% of the raw dump were lost on the
+terminal link. Rust std's vexos stdout blocks until the brain's 2 KB FIFO drains, so the brain
+doesn't drop bytes; the loss is downstream, a slow link such as the controller radio.
+
+- **Forward vs reverse is noise.**
+  - Robot −0.06 V, floor +0.04 V (about 0.1° with kA 0.92).
+  - Step steady speeds were 325–343 rpm with no direction pattern.
+  - `direction` is now MEASURED at 0 / 0. The first run's ~4% forward deficit was run-to-run
+    spread.
+- **Left side stronger, both runs, both directions.**
+  - Steps: L354/R321 and L362/R341.
+  - Spin: L2309 vs R2018 motor degrees (+14%).
+  - Not modelled yet (it needs a per-side gain); Ramsete closes it.
+- **Step rise is a plain exponential.**
+  - About 335·(1−e^(−t/0.18)) rpm, with no dead time. The sim with kA 0.92 / tau 0.01 /
+    cap 3.66 matches it within ~10 rpm from 0.15 s on.
+  - The fitter on this run still printed tau 0.135 / kA 0.066, so the fitter misreads real
+    step data. The physics doesn't change. Diagnosing the fitter needs an intact raw dump.
+- **Raw dump hardened for lossy links.**
+  - Each row is `log:...*XX`: the test index in `PRINT_PLAN` order, plus an XOR checksum.
+  - `refit` keeps only rows that check out.
+  - The fitter skips derivative windows across gaps longer than 2.5 loop periods.
+  - The summary is printed paced, and printed again after the dump.
+  - Progress lines say how long is left.
+  - `refit_survives_a_lossy_terminal_link` keeps 1/3 of the lines in chunks with spliced
+    lines: every spliced row is rejected and kS/kV stay within 10%.
+
+## 20. Third run: final numbers (Dec 4, 2026, `sim/calib_runs/2026-12-04c_calib_print.txt`)
+
+A complete run: every test both ways, and the validation. The summary arrived whole (paced).
+The raw dump arrived 14% intact again, too little to refit.
+
+**Lag and inertia are one number.** The robot's fit came back tau 0.150 / kA 0.082 a third
+time.
+- With either term small, the drive is a single pole: a lag and `kA/kV` give the same speed for
+  any commanded voltage. Only `kA + tau·kV` is measurable.
+- The fitter no longer searches tau. It uses `config::DRIVE_LAG_S` (0.01, ASSUMED), fits kA for
+  it, and prints the effective inertia and time constant.
+- `fit_measures_the_effective_inertia_whatever_the_lag`: plants splitting the same inertia
+  with lags of 0–0.15 s all fit the same kA.
+
+**kA from what the robot measures directly.** The 7 V steps give, over four steps:
+- travel at 1 s: 27.5–28.2 in
+- travel at 2 s: 62.4–64.4 in
+- t63: 0.20–0.24 s
+- peak acceleration: 3.66 m/s² (the same in both complete runs)
+
+An uncapped sim with kA 1.25–1.3 reproduces all four. The 3.66 is simply (7 V − kS)/kA, so
+the acceleration cap is gone (`max_accel_mps2` 0). The old kA 0.92 + cap 3.66 had been matched
+to the swapped fitter outputs and left early step travel about 1.5 in high.
+
+**Values (sim_params.json and config.rs agree).**
+
+| | value | status |
+|---|---|---|
+| linear kS / kV | 1.279 V / 6.265 V/(m/s) | MEASURED (R² 0.997) |
+| linear kA | 1.28 V/(m/s²) | MATCHED to step travel, t63 and peak |
+| angular kS / kV | 2.21 V / 1.038 V/(rad/s) | MEASURED (R² 0.963) |
+| angular kA | 0.20 V/(rad/s²) | MATCHED to ang step t63 0.21 s |
+| tau / DRIVE_LAG_S | 0.01 s | ASSUMED |
+| accel cap | none | MEASURED (not traction-limited) |
+| track width | 12.32 in | MEASURED (12.32 in both complete runs) |
+| vertical pod offset | 0.09 in | MEASURED (first run 0.11) |
+| horizontal pod offset | 0.05 in | UNCERTAIN: the spins gave 0.05 and 0.43; measure with a ruler |
+| direction | 0 / 0 | MEASURED: robot +0.02 V, floor −0.10 V (~0.3°), opposite signs to run 2 |
+
+**Fitter output fix.** The "fastest wheel speed seen" line now comes from encoder positions.
+A motor velocity reading had printed 7.05 m/s.
+
+**Controller on the new plant.** No gains changed.
+- `TEST_MOVE` ends 0.26 in off (0.27 in with noise).
+- The (24, 48, 90°) curve ends 0.09 in off.
+- The `diagnose` sweeps behave as before.
+
+**Not modelled.**
+- The left side is 2–10% stronger (steps L>R in every run; spin L+14%).
+- The first ramp of a run breaks away later than the others (2.7 in at 3 s vs 6–7 in).
+- Tracking wheel / drive encoders read 0.984: within 2%, but the wheel diameters are still
+  placeholders.
+
+**Validation straight.** Odometry said 49.51 in for a 48 in move. Tape it to check the wheel
+diameters.
+
+`AUTON` is back to `TEST_MOVE`, the driver-control calibration block is commented out again,
+and `PRINT_RAW` is off.
+
+## 21. Filling the gaps from the data we have (no new robot run)
+
+**Pod offsets (APPROXIMATED).**
+- Least squares of pod travel against IMU angle over the ANG_RAMP, ANG_STEP and SPIN raw rows
+  of runs b and c gives vertical **0.02** and horizontal **0.12** in.
+- The turning centre moves with turn speed. The fast turn tests give 0.00–0.02 / 0.04–0.15,
+  the 4 V spins 0.10–0.12 / 0.19–0.52. That's why the two spins' printed horizontal offsets
+  disagreed.
+- config.rs and sim_params.json match.
+
+**Validation overshoot explained.**
+- Diagnose layer 12 runs VALIDATE_STRAIGHT with the feedforward config.rs had on Dec 4 (kS
+  1.333, kV 6.138, kA 0.92), on the measured plant. It ends 1.21 in past the target; the robot
+  ended 0.77 and 1.51 in past.
+- Current config: 0.13 in. That is evidence for the new kA.
+- The tape measurement is still needed for absolute scale.
+
+**Wheel diameters.**
+- Tracking wheel / drive encoders read 0.984. The placeholder 2.0 in pods and 2.75 in / 0.75
+  drive agree with each other to 1.6% (a wrong pod size, e.g. 2.75 in, would read 1.375).
+- Absolute size still needs a tape: nothing in a run measures length.
+
+**Left side runs ahead: a drive imbalance, not geometry.**
+- In every straight test (runs b and c), the IMU heading change equals the left-minus-right
+  motor travel / 12.32 in, within about 1°. The left motors really turn further, so it isn't
+  a bigger wheel or toe-in.
+- New `friction.*` in sim_params.json and physics.rs:
+  - `left_easier_v`: the left side has that many volts less friction than the right.
+  - `scrub_fade_m` L: once rolling, friction is per wheel (`kS_lin·sgn(v_side)`), plus side
+    scrub `(kS_ang − kS_lin)·wL/|(v, wL)|`, which fades while the robot rolls forward.
+  - Pure straights and spins keep the same kS.
+- Fitted to the six straight-test drifts and the spin's left/right travel: left_easier 0.22 V,
+  L 0.8 m (0.6–1.0).
+- The sim then drifts +7..9° forward and −7..−9° reverse per 60 in (robot +8..9 / −6..−8),
+  with spin L/R travel 1.139 (robot 1.136).
+- The fit is unchanged. Test: `coupled_friction_reproduces_the_robot_drift`.
+
+**Open question: the two friction models disagree on curves.** Diagnose layer 13, config FF:
+
+| | axis-wise (default) | coupled scrub 0.8 m |
+|---|---|---|
+| straight 48 | 0.12 in | 0.13 in |
+| curve (24, 48, 90) | 0.91 in | 9.47 in |
+| TEST_MOVE (50, 50, 45), max tracking error | 1.49 in | 7.63 in |
+
+- The drift data only constrains gentle turning. If side scrub really fades on curves, the
+  controller's TURN_KS (2.21 V from in-place turns) over-drives curves by ~2 V.
+- `scrub_fade_m` stays **0** (axis-wise) until a curve is run on the robot.
+- With the imbalance on, the axis model's TEST_MOVE tracking error went from 0.26 to 1.49 in
+  (Ramsete fighting the stronger left side through the turn).
+- No controller gains changed.
+
+**Settled on the robot (Dec 4): scrub holds on curves.**
+- TEST_MOVE on the robot, at 43% battery: a smooth arc, ending at (49.3, 49.6, 45°) by
+  odometry, 0.8 in short. The `done in` terminal line was lost on the link; the controller's
+  R/E lines showed the result.
+- The coupled model predicts a hard early turn (~20° past the planned heading within a foot)
+  and a wiggle back. That didn't happen.
+- `scrub_fade_m` stays 0, and the controller's TURN_KS is consistent with the robot.
+- What's left: side scrub gives a little at very small turn rates (so the 0.11 V imbalance
+  curves an open-loop straight ~8°/60 in) but grips at curve rates. That's tire-like
+  saturation, not modelled. The axis model reproduces the in-place turns and curves; it can't
+  reproduce the open-loop straight drift or the spin's 13.6% left/right travel. Closed loop,
+  Ramsete corrects both.
+
+**Geometry confirmed (Dec 4).**
+- Drive wheels measured at 2.75 in (config already had 2.75). `DRIVE_GEOMETRY_MEASURED` is
+  now true, so CALIB_PRINT stops flagging it.
+- TEST_MOVE's end pose on the controller matched the tape, so the 2.0 in effective
+  tracking-wheel size is right.
+- With both, the straight tests' 0.984 tracking/drive travel ratio checks the 0.75 gear ratio.
+- kV/kA are unchanged: they were already in these units.
+- Left as PLACEHOLDER: only the sensor noise and timing values (noise.*, motor_period_ms).
+  They're illustrative, and the noise is off by default.

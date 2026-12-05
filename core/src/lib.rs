@@ -26,6 +26,7 @@ compile_error!("v2-core needs the `std` or the `libm` feature for its float func
 
 pub mod angle;
 pub mod auton;
+pub mod autons;
 pub mod config;
 pub mod display;
 pub mod drive;

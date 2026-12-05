@@ -14,12 +14,14 @@ pub fn run(args: &Args) -> ExitCode {
             return ExitCode::from(2);
         }
     };
+    let placeholders = params.placeholders();
+    let unmeasured =
+        if placeholders.is_empty() { "all params measured".to_string() } else { format!("still PLACEHOLDER: {}", placeholders.join(", ")) };
     println!(
-        "sim: {}, seed {}, noise {}, {} physics params still PLACEHOLDER (results are not a prediction of the real robot)",
+        "sim: {}, seed {}, noise {}, {unmeasured}",
         routine.name(),
         args.seed,
         if args.noise { "ON" } else { "off" },
-        params.placeholders().len()
     );
 
     let mut sim = match Sim::new(params, routine, &args.options()) {

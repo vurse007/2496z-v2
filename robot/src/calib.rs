@@ -28,18 +28,22 @@
 //! lane. Forward tests cut the motors 60 in (`LANE_IN`) from the start, reverse tests cut back
 //! at the start, and the 21 in margins take the coast. Budget: 21 + 18 robot + 60 + 21 = 120 in.
 //! The ramps reach about 5-6 V before the cut (enough for kS/kV), steps reach steady speed well
-//! inside the lane. Then it turns back to its starting heading and runs two validation moves:
-//! a Ramsete straight 48 in and a 90 deg point turn, to compare odometry/IMU with a tape. 2 s stop
-//! between everything. **Terminal only, no SD card needed**: it prints a line at
-//! the start and end of each test (name, time, pose), fits the drivetrain on the brain
-//! (`v2_core::auton::fit`) and prints a summary block ready to paste into `sim_params.json` /
-//! `config.rs`, then `CALIB DONE`. Read it on the computer with `cargo v5 terminal` (USB to the
+//! inside the lane. The sequence is `PRINT_PLAN` (core): the straight tests facing down the lane,
+//! a Ramsete move to the lane middle for the in-place tests (room to spin), a turn to face back
+//! up the lane and the straight tests again (`*_BACK`, so a floor slope can be told from the
+//! robot driving differently forward and in reverse), back to the start facing down the lane,
+//! and two validation moves: a Ramsete straight 48 in and a 90 deg point turn, to compare
+//! odometry/IMU with a tape. 2 s stop between everything; about 2 minutes. **Terminal only, no
+//! SD card needed**: it prints a line at the start and end of each test (name, time, pose),
+//! fits the drivetrain on the brain (`v2_core::auton::fit`), prints a summary block ready to
+//! paste into `sim_params.json` / `config.rs`, then the raw data (`RAW ...` lines, every 20 ms;
+//! `PRINT_RAW`), then `CALIB DONE`. Save it with `cargo v5 terminal | tee calib.txt` (USB to the
 //! brain is best; the controller link can drop output).
 //!
-//! **When it runs.** Every CALIB routine runs at the start of *driver control*, not in auton
-//! (auton is too short for `CALIB_PRINT`); `autonomous()` skips it. Start the program from the
-//! brain with no competition switch and it goes straight to driver control. Driver control's
-//! own code is commented out meanwhile (robot.rs).
+//! **When it runs.** Single CALIB tests (and `CALIB_ALL`) run in `autonomous()` when
+//! `AUTON` (core/src/autons.rs) names them. `CALIB_PRINT` is too long for the auton period: uncomment the
+//! block at the top of `Robot::driver` (robot.rs) and it runs at the start of driver control
+//! instead (start the program from the brain with no competition switch).
 //!
 //! **Field-sized.** The straight tests are shortened to fit a VEX field: ramps run at 2.5 V/s
 //! (they typically reach 8-9 V before the 6 ft cut, plenty of range for kS/kV, and a fitter that
@@ -92,7 +96,9 @@ use std::time::{Duration, Instant};
 
 use vexide::time::sleep;
 
-use v2_core::auton::calib::{CalibRun, LANE_IN, LANE_MARGIN_IN, MAX_TEST_TIME, Profile, Test};
+use v2_core::auton::calib::{
+    CalibRun, LANE_IN, LANE_MARGIN_IN, Lane, MAX_TEST_TIME, PRINT_PLAN, PrintStep, Profile, Test,
+};
 use v2_core::auton::fit::{self, Log, Sample, Validation};
 use v2_core::localization::Pose;
 use v2_core::motion::SwingSide;
@@ -106,8 +112,6 @@ use crate::telemetry;
 
 /// Stop between tests (logged, so the coast-down is in each CSV).
 const STOP_TIME: Duration = Duration::from_secs(2);
-/// "Moving" threshold for the summary's breakaway-voltage estimate, rpm.
-const MOVING_RPM: f64 = 5.0;
 
 const CSV_HEADER: &str = "t,commanded_voltage_left,commanded_voltage_right,battery_voltage,\
 motor_velocity_left,motor_velocity_right,motor_position_left,motor_position_right,\
@@ -181,9 +185,8 @@ impl Robot {
             None => &Test::ALL,
         };
         let mut saved = 0;
-        let lane0 = self.travel_in();
         for &test in tests {
-            if self.run_test(test, &Profile::FIELD, routine_start, lane0, true).await.0 {
+            if self.run_test(test, &Profile::FIELD, routine_start, None, true).await.0 {
                 saved += 1;
             }
         }
@@ -196,8 +199,9 @@ impl Robot {
             .await;
     }
 
-    /// `CALIB_PRINT`: every test (`Profile::PRINT`), the validation moves, the on-brain fit and
-    /// the terminal summary. Ends with `CALIB DONE`.
+    /// `CALIB_PRINT`: `PRINT_PLAN` (every test with `Profile::PRINT`, the straight ones again
+    /// facing back up the lane, the validation moves), the on-brain fit, the terminal summary,
+    /// then the raw data. Ends with `CALIB DONE`.
     async fn run_calib_print(&mut self) {
         telemetry::pause();
         let routine_start = Instant::now();
@@ -208,27 +212,49 @@ impl Robot {
         println!(
             "CALIB_PRINT: facing down the lane. It drives {LANE_IN:.0} in forward and back (coasting up to ~{LANE_MARGIN_IN:.0} in"
         );
-        println!("CALIB_PRINT: past either end), spins in place, then drives 48 in. Stand clear. Starting in 3 s.");
+        println!("CALIB_PRINT: past either end), spins in the middle, turns around and repeats the straight tests");
+        println!("CALIB_PRINT: facing back, then drives 48 in. About 2 minutes. Stand clear. Starting in 3 s.");
         self.countdown("10FT LANE BACK 21in").await;
 
-        let mut logs: Vec<(Test, Vec<Sample>)> = Vec::with_capacity(Test::ALL.len());
-        let lane0 = self.travel_in();
+        let lane = Lane { origin: self.bot.loc.pose() };
         let heading0 = self.bot.loc.heading_deg();
-        for &test in &Test::ALL {
-            let (_, rows) = self.run_test(test, &Profile::PRINT, routine_start, lane0, false).await;
-            logs.push((test, rows.iter().map(Row::sample).collect()));
+        let mut logs: Vec<(Test, bool, Vec<Sample>)> = Vec::with_capacity(PRINT_PLAN.len());
+        let mut validation = Validation::default();
+        for step in PRINT_PLAN {
+            match step {
+                PrintStep::Run { test, back } => {
+                    let (_, rows) =
+                        self.run_test(test, &Profile::PRINT, routine_start, Some((lane, back)), false).await;
+                    logs.push((test, back, rows.iter().map(Row::sample).collect()));
+                }
+                PrintStep::Go { lane_in, back } => self.go_lane(&lane, lane_in, back).await,
+                PrintStep::Face { back } => {
+                    println!("FACE {} the lane", if back { "back up" } else { "down" });
+                    if let Some(h) = heading0 {
+                        let target = (h + if back { 180.0 } else { 0.0 }).rem_euclid(360.0);
+                        let bot = &mut self.bot;
+                        bot.drive.turn_to(&bot.loc, &bot.console, SwingSide::Both, target, 3000, 1.0).await;
+                    }
+                    self.bot.drive.stop();
+                    sleep(STOP_TIME).await;
+                }
+                PrintStep::Validate => validation = self.validate(routine_start).await,
+            }
         }
-
-        let validation = self.validate(routine_start, heading0).await;
         self.bot.drive.stop();
         println!("CALIB_PRINT: all tests done (terminal only, nothing written to SD); fitting...");
 
-        let logs: Vec<Log> = logs.iter().map(|(test, samples)| Log { test: *test, samples }).collect();
+        let logs: Vec<Log> =
+            logs.iter().map(|(test, back, samples)| Log { test: *test, back: *back, samples }).collect();
         let summary = fit::summarize(&logs, validation, (Some(battery_start), Some(vexide::battery::voltage())));
         let mut text = String::new();
         let _ = summary.write(&mut text); // writing to a String can't fail
-        for line in text.lines() {
-            println!("{line}");
+        print_paced(&text).await;
+        if PRINT_RAW {
+            print_raw(&logs).await;
+            // Again, in case the link dropped part of the first copy.
+            println!("CALIB_PRINT: the summary again:");
+            print_paced(&text).await;
         }
 
         self.bot.drive.stop();
@@ -238,19 +264,27 @@ impl Robot {
         println!("CALIB DONE");
     }
 
-    /// The two ground-truth moves: Ramsete straight 48 in, then a 90 deg point turn. First
-    /// turns back to `heading0` (the routine's starting heading; the spin overshoots) so the
-    /// straight runs down the lane.
-    async fn validate(&mut self, routine_start: Instant, heading0: Option<f64>) -> Validation {
-        let mut out = Validation::default();
-        if let Some(h) = heading0 {
-            println!("VALIDATE: turning back to the start heading {h:.1} deg (down the lane)");
-            let bot = &mut self.bot;
-            bot.drive.turn_to(&bot.loc, &bot.console, SwingSide::Both, h, 3000, 1.0).await;
-            self.bot.drive.stop();
-            sleep(STOP_TIME).await;
+    /// Ramsete to `lane_in` along the lane, facing down it or back up it (`back`), in reverse
+    /// if the point is behind the robot. Ends stopped.
+    async fn go_lane(&mut self, lane: &Lane, lane_in: f64, back: bool) {
+        let p = self.bot.loc.pose();
+        let (x, y) = lane.point(lane_in);
+        let heading = lane.heading(back);
+        // Along the robot's facing: negative = the point is behind it.
+        let along = (x - p.x) * p.theta.sin() + (y - p.y) * p.theta.cos();
+        println!("GO to lane {lane_in:.0} in ({:.1} in {})", along.abs(), if along < 0.0 { "back" } else { "ahead" });
+        if along.abs() > 1.0 {
+            let mv = Move::to(x, y, heading.to_degrees()).stop();
+            self.bot.go(if along < 0.0 { mv.reverse() } else { mv }).await;
         }
+        self.bot.drive.stop();
+        sleep(STOP_TIME).await;
+    }
 
+    /// The two ground-truth moves: Ramsete straight 48 in, then a 90 deg point turn, from the
+    /// lane start facing down it (`PRINT_PLAN` gets it there).
+    async fn validate(&mut self, routine_start: Instant) -> Validation {
+        let mut out = Validation::default();
         let start_s = routine_start.elapsed().as_secs_f64();
         println!("VALIDATE_STRAIGHT start {start_s:.2} s: Ramsete straight 48 in (mark the start)");
         self.bot.show(1, format_args!("VALID straight 48")).await;
@@ -305,18 +339,21 @@ impl Robot {
 
     /// Drive one test, log it, stop, save the CSV. Returns whether the CSV was saved, and the
     /// rows.
-    /// `lane0`: `travel_in()` when the routine started (the lane origin for `Travel::Lane`).
-    /// `sd`: write the CSV to the SD card (`CALIB_PRINT` doesn't; it's terminal-only).
+    /// `lane`: the lane and whether the robot faces back up it, for `Travel::Lane` (`None` for
+    /// `Profile::FIELD`'s per-test limit). `sd`: write the CSV to the SD card (`CALIB_PRINT`
+    /// doesn't; it's terminal-only). Terminal lines use `label(test, back)`.
     async fn run_test(
         &mut self,
         test: Test,
         profile: &Profile,
         routine_start: Instant,
-        lane0: Option<f64>,
+        lane: Option<(Lane, bool)>,
         sd: bool,
     ) -> (bool, Vec<Row>) {
+        let back = lane.is_some_and(|(_, b)| b);
+        let name = label(test, back);
         let start_s = routine_start.elapsed().as_secs_f64();
-        println!("{} start {start_s:.2} s", test.name());
+        println!("{name} start {start_s:.2} s");
         self.bot.show(1, format_args!("{}", test.name())).await;
         self.bot.show(2, format_args!("start {start_s:.2}s")).await;
         self.bot.show(3, format_args!("running")).await;
@@ -327,10 +364,25 @@ impl Robot {
         let spin_start = self.bot.loc.raw().imu_rotation_deg;
         let travel_start = self.travel_in();
         let mut ticker = Ticker::new(&VexClock, LOOP_PERIOD);
+        let mut next_progress = 1.0_f64;
 
         // Drive phase.
         let end = loop {
             let elapsed = t0.elapsed();
+            // Once-a-second heartbeat so a silent terminal means dropped output, not a quiet test.
+            if elapsed.as_secs_f64() >= next_progress {
+                next_progress += 1.0;
+                let travel = match (self.travel_in(), travel_start) {
+                    (Some(now), Some(start)) => now - start,
+                    _ => f64::NAN,
+                };
+                println!(
+                    "{name} t={:.1} s volts=({:.2}, {:.2}) travel={travel:.1} in",
+                    elapsed.as_secs_f64(),
+                    test.command_in(profile, elapsed.as_secs_f64()).0,
+                    test.command_in(profile, elapsed.as_secs_f64()).1
+                );
+            }
             if elapsed >= test.duration_in(profile) {
                 break if test.duration_in(profile) >= MAX_TEST_TIME { End::Timeout } else { End::Done };
             }
@@ -346,8 +398,9 @@ impl Robot {
             if test == Test::Spin && turned >= 360.0 {
                 break End::Turned;
             }
-            if let (Some(now), Some(start), Some(lane0)) = (self.travel_in(), travel_start, lane0)
-                && profile.travel.cut(test, now - start, now - lane0)
+            let lane_in = lane.map_or(f64::NAN, |(l, _)| l.pos(self.bot.loc.pose()));
+            if let (Some(now), Some(start)) = (self.travel_in(), travel_start)
+                && profile.travel.cut(test, now - start, lane_in, back)
             {
                 break End::Travel;
             }
@@ -363,15 +416,14 @@ impl Robot {
         };
         let p = self.bot.loc.pose();
         println!(
-            "{} end {end_s:.2} s ({how}) pose ({:.2}, {:.2}) in, {:.1} deg",
-            test.name(),
+            "{name} end {end_s:.2} s ({how}) pose ({:.2}, {:.2}) in, {:.1} deg",
             p.x,
             p.y,
             p.theta.to_degrees()
         );
         if test == Test::Spin {
             let last = rows.last().and_then(|r| r.imu_heading);
-            println!("{} imu heading start {spin_start:?} deg, end {last:?} deg", test.name());
+            println!("{name} imu heading start {spin_start:?} deg, end {last:?} deg");
         }
 
         // Stop phase: keep logging the coast-down with 0 V commanded.
@@ -394,7 +446,8 @@ impl Robot {
             }
         };
 
-        let (a, b) = summary(test, &rows);
+        let samples: Vec<Sample> = rows.iter().map(Row::sample).collect();
+        let (a, b) = fit::quick_summary(test, &samples);
         let sd_note = match (sd, saved) {
             (false, _) => "done",
             (true, true) => "saved",
@@ -403,7 +456,7 @@ impl Robot {
         self.bot.show(1, format_args!("{} {sd_note}", short(test))).await;
         self.bot.show(2, format_args!("{a}")).await;
         self.bot.show(3, format_args!("{b}")).await;
-        println!("{} start {start_s:.2} s, end {end_s:.2} s | {a} | {b}", test.name());
+        println!("{name} start {start_s:.2} s, end {end_s:.2} s | {a} | {b}");
         (saved, rows)
     }
 
@@ -446,6 +499,58 @@ impl Robot {
     }
 }
 
+/// `CALIB_PRINT` prints the raw data after the summary (for refitting off the robot with
+/// `cargo run -p sim --example refit`). Off: ~7000 lines, and over the links used on Dec 4
+/// only ~15% arrived (the summary, printed paced, arrives whole). Turn on to debug the fitter.
+const PRINT_RAW: bool = false;
+/// Raw dump pacing: a pause every `RAW_BURST` lines so the serial link keeps up (~7000 lines:
+/// about 30 s; keep the terminal open until `RAW END`). Over a slow link (the controller
+/// radio) rows still get dropped; each carries a checksum, so `refit` skips the damaged ones.
+const RAW_BURST: usize = 5;
+const RAW_PAUSE: Duration = Duration::from_millis(20);
+/// A progress line every this many raw rows.
+const RAW_PROGRESS: usize = 500;
+
+/// Print a block a line at a time with a pause between lines: the summary is ~3 KB, and
+/// printed in one go part of it was lost on Dec 4.
+async fn print_paced(text: &str) {
+    for line in text.lines() {
+        println!("{line}");
+        sleep(RAW_PAUSE).await;
+    }
+}
+
+/// Terminal name for a test: `CALIB_RAMP_FWD`, or `CALIB_RAMP_FWD_BACK` facing back up the lane.
+fn label(test: Test, back: bool) -> String {
+    fit::raw_label(test, back)
+}
+
+/// Every log's samples in the `fit::raw_row` format (see `fit::RAW_EVERY`). Save the terminal
+/// to keep it: `cargo v5 terminal | tee calib.txt`.
+async fn print_raw(logs: &[Log<'_>]) {
+    let total: usize = logs.iter().map(|l| l.samples.len().div_ceil(fit::RAW_EVERY)).sum();
+    let secs = |rows: usize| rows / RAW_BURST * RAW_PAUSE.as_millis() as usize / 1000;
+    println!("CALIB_PRINT: raw data for refitting: {total} lines, about {} s.", secs(total));
+    println!("CALIB_PRINT: the robot sits still while it prints. KEEP THE TERMINAL OPEN until RAW END.");
+    println!("RAW BEGIN every {} ms: {}", 10 * fit::RAW_EVERY, fit::RAW_COLUMNS);
+    let mut lines = 0;
+    for (i, log) in logs.iter().enumerate() {
+        let rows: Vec<&Sample> = log.samples.iter().step_by(fit::RAW_EVERY).collect();
+        println!("RAW {} {}", label(log.test, log.back), rows.len());
+        for r in rows {
+            println!("{}", fit::raw_row(i, r));
+            lines += 1;
+            if lines % RAW_BURST == 0 {
+                sleep(RAW_PAUSE).await;
+            }
+            if lines % RAW_PROGRESS == 0 {
+                println!("RAW progress {lines}/{total} (~{} s left): keep the terminal open", secs(total - lines));
+            }
+        }
+    }
+    println!("RAW END");
+}
+
 /// Short name for the 19-column controller screen.
 const fn short(test: Test) -> &'static str {
     match test {
@@ -456,60 +561,6 @@ const fn short(test: Test) -> &'static str {
         Test::AngRamp => "ANG_RAMP",
         Test::AngStep => "ANG_STEP",
         Test::Spin => "SPIN",
-    }
-}
-
-/// Two rough numbers per test for the controller (each line fits 19 columns).
-fn summary(test: Test, rows: &[Row]) -> (String, String) {
-    let both = |r: &Row| match (r.vel_left, r.vel_right) {
-        (Some(l), Some(rt)) => Some(0.5 * (l.abs() + rt.abs())),
-        _ => None,
-    };
-    // Drive phase only: rows with a nonzero command.
-    let drive: Vec<&Row> = rows.iter().filter(|r| r.volts_left != 0.0 || r.volts_right != 0.0).collect();
-    match test {
-        Test::RampFwd | Test::RampRev | Test::AngRamp => {
-            // Breakaway: first commanded voltage where the drive is clearly moving.
-            let breakaway = drive.iter().find(|r| both(r).is_some_and(|v| v > MOVING_RPM));
-            let top = drive.last();
-            (
-                breakaway.map_or("kS ? (no motion)".into(), |r| format!("kS~{:.2}V", r.volts_left.abs())),
-                top.and_then(|r| both(r).map(|v| format!("{v:.0}rpm @{:.1}V", r.volts_left.abs())))
-                    .unwrap_or_else(|| "rpm ?".into()),
-            )
-        }
-        Test::StepFwd | Test::StepRev | Test::AngStep => {
-            // Steady speed: average of the last 0.5 s of the drive phase; t63: time to 63% of it.
-            let tail: Vec<f64> = drive.iter().rev().take(50).filter_map(|r| both(r)).collect();
-            if tail.is_empty() {
-                return ("rpm ?".into(), "t63 ?".into());
-            }
-            let steady = tail.iter().sum::<f64>() / tail.len() as f64;
-            let t63 = drive.iter().find(|r| both(r).is_some_and(|v| v >= 0.63 * steady)).map(|r| r.t);
-            let (l, r) = drive.last().map_or((None, None), |r| (r.vel_left, r.vel_right));
-            (
-                format!("L{:.0} R{:.0} rpm", l.unwrap_or(f64::NAN).abs(), r.unwrap_or(f64::NAN).abs()),
-                t63.map_or("t63 ?".into(), |t| format!("t63 {t:.2}s ss{steady:.0}")),
-            )
-        }
-        Test::Spin => {
-            let first = drive.first();
-            let last = drive.last();
-            let turned = match (first.and_then(|r| r.imu_heading), last.and_then(|r| r.imu_heading)) {
-                (Some(a), Some(b)) => format!("turned {:.1}deg", b - a),
-                _ => "turned ?".into(),
-            };
-            let travel = match (first, last) {
-                (Some(a), Some(b)) => match (a.pos_left, b.pos_left, a.pos_right, b.pos_right) {
-                    (Some(l0), Some(l1), Some(r0), Some(r1)) => {
-                        format!("motor L{:.0} R{:.0}", l1 - l0, r1 - r0)
-                    }
-                    _ => "motor deg ?".into(),
-                },
-                _ => "motor deg ?".into(),
-            };
-            (turned, travel)
-        }
     }
 }
 

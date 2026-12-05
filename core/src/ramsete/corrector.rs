@@ -14,7 +14,10 @@
 //! Drives nose-first or tail-first, whichever end faces the carrot at the start.
 //!
 //! Done once within the position tolerance and half the heading tolerance for `TURN_PID`'s
-//! settle time. Ends early (`Stalled`) if the robot hasn't moved for `CORRECT_STALL_TIME`, or
+//! settle time, with the wheels below `SETTLED_MPS`: the drive coasts after `stop()`
+//! (`DRIVE_BRAKE` is `Coast`, ~0.85 m/s^2 of friction), so settling while still rolling ends the
+//! move up to an inch further on (seen in the sim on the measured drive, SIM_AUDIT.md 18).
+//! Ends early (`Stalled`) if the robot hasn't moved for `CORRECT_STALL_TIME`, or
 //! the error being worked on hasn't reached a new low for `CORRECT_NO_PROGRESS_TIME`, and
 //! always by `CORRECT_TIMEOUT`. A stall that happens inside the advertised tolerance
 //! (`CORRECT_POS_TOL_IN`, `CORRECT_HEADING_TOL_DEG`) counts as settled.
@@ -50,6 +53,9 @@ const TURN_PROGRESS_DEG: f64 = 0.1;
 /// Stuck check: the robot counts as not moving while it stays within this of where it was.
 const STILL_IN: f64 = 0.05;
 const STILL_DEG: f64 = 0.1;
+/// Wheel speed (m/s) below which the robot counts as stopped for settling: coasting from here
+/// at the measured 0.85 m/s^2 rolls under 0.01 in.
+const SETTLED_MPS: f64 = 0.02;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 enum Phase {
@@ -123,7 +129,12 @@ pub async fn run<H: Hal>(
         let dist = math::hypot(dx, dy);
         let heading_err = wrap_to_pi(target.theta - p.theta) * RAD_TO_DEG;
 
-        if dist < CORRECT_POS_TOL_IN && heading_err.abs() < HEADING_DONE_DEG {
+        // Unknown wheel speeds (motor unplugged) count as stopped, as before.
+        let rolling = match drive.wheel_speeds_mps() {
+            (Some(l), Some(r)) => l.abs().max(r.abs()) >= SETTLED_MPS,
+            _ => false,
+        };
+        if dist < CORRECT_POS_TOL_IN && heading_err.abs() < HEADING_DONE_DEG && !rolling {
             if now - *settled_since.get_or_insert(now) >= settle_time {
                 break Outcome::Settled;
             }

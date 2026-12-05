@@ -1,4 +1,4 @@
-//! `cargo run -p sim --bin viz`: the visualizer, opened on `config::AUTON` at its start pose,
+//! `cargo run -p sim --bin viz`: the visualizer, opened on `AUTON` (core/src/autons.rs) at its start pose,
 //! waiting for Run Auto. Same optional flags as `sim` (`--help`).
 
 use std::process::ExitCode;

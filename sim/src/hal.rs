@@ -109,11 +109,16 @@ impl Motor for SimMotor {
         let mut w = self.world.borrow_mut();
         let i = w.side(self.side);
         w.cmd[i] = volts;
+        w.coasting[i] = false;
     }
 
-    /// `DRIVE_BRAKE` is `Coast`; modelled as 0 V into the same drive model (see SIM_AUDIT.md).
+    /// `DRIVE_BRAKE` is `Coast`: open circuit, the robot rolls on until friction stops it
+    /// (`coast.*` in sim_params.json). With only one side braked, that side is modelled as 0 V.
     fn brake(&mut self) {
-        self.set_voltage(0.0);
+        let mut w = self.world.borrow_mut();
+        let i = w.side(self.side);
+        w.cmd[i] = 0.0;
+        w.coasting[i] = true;
     }
 
     fn velocity_rpm(&self) -> Option<f64> {

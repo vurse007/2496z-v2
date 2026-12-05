@@ -547,7 +547,7 @@ async fn window(args: Args, params: Params, routine: Routine, autostart: bool) {
                 ),
                 format!("tracking err {} in, {} deg   phase: {}", fmt(r.track_err_in, 3), fmt(r.track_err_deg, 2), r.phase),
                 format!(
-                    "noise {}  seed {}  {placeholders} physics params PLACEHOLDER",
+                    "noise {}  seed {}  {placeholders} params PLACEHOLDER (sensor noise/timing)",
                     if app.opts.noise { "on" } else { "off" },
                     app.opts.seed
                 ),

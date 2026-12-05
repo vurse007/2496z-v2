@@ -1,158 +1,54 @@
-# vexide Template
+# 2496Z v2
 
-[![Build status](https://github.com/vexide/vexide-template/actions/workflows/rust.yml/badge.svg)](https://github.com/vexide/vexide-template/actions/workflows/rust.yml)
+VEX V5 robot code in Rust ([vexide](https://vexide.dev)). Everything goes through one script:
 
-> Ready-to-use template for developing VEX V5 robots in Rust.
-
-Seasoned vexide user? Delete README.md and update Cargo.toml as needed.
-
-## Table of Contents
-
-- [vexide Template](#vexide-template)
-  - [Table of Contents](#table-of-contents)
-  - [Using This Template](#using-this-template)
-  - [Getting Started (Windows)](#getting-started-windows)
-  - [Getting Started (macOS)](#getting-started-macos)
-  - [Getting Started (NixOS)](#getting-started-nixos)
-  - [Getting Started (Debian/Ubuntu Linux)](#getting-started-debianubuntu-linux)
-  - [Getting Started (Fedora Linux)](#getting-started-fedora-linux)
-  - [Learn](#learn)
-  - [Development](#development)
-    - [Compiling and uploading to a VEX V5 robot](#compiling-and-uploading-to-a-vex-v5-robot)
-    - [Viewing program output](#viewing-program-output)
-
-## Using This Template
-
-To create a project using this template, click the "[Use this template](https://github.com/new?template_name=vexide-template&template_owner=vexide)" button in the upper right corner of the GitHub repository. Choose an appropriate name and clone the new repository using Git. Finally, update the package name in `Cargo.toml`:
-
-```toml
-[package]
-name = "my-vex-robot"
-version = "0.1.0"
-edition = "2024"
+```
+./v5                 # list of commands
 ```
 
-You can also configure your program slot and upload behavior in `Cargo.toml`:
+## Day to day
 
-```toml
-[package.metadata.v5]
-slot = 1
-icon = "cool-x"
-compress = true
+| I want to...                         | Run                              |
+|--------------------------------------|----------------------------------|
+| upload to the robot                  | `./v5 upload`                    |
+| see when I last uploaded             | `./v5 last`                      |
+| watch robot output (timestamped)     | `./v5 terminal`                  |
+| see / pick the auton                 | `./v5 autons` / `./v5 auton NAME`|
+| try an auton without the robot       | `./v5 viz` (or `./v5 sim`)       |
+| run all tests                        | `./v5 test`                      |
+
+Every command prints a timestamp when it starts and ends. `./v5 upload` records each upload in
+`.v5-log/` and **skips the upload if the robot code is identical to the last one** (use
+`--force` to override).
+
+For timestamps on *every* command you type, add `PROMPT='%* '$PROMPT` (zsh) to `~/.zshrc`.
+
+## Autons: one file
+
+**`core/src/autons.rs`** is the only file you touch.
+
+- **Pick which runs:** change `pub const AUTON` (or `./v5 auton NAME`).
+- **Add one:** write `pub async fn my_auton<H: Hal>(bot: &mut Bot<H>) { ... }`, then add
+  `MY_AUTON @ Pose::new(x, y, heading) => my_auton;` to the `autons { }` list.
+
+It then appears in `./v5 autons`, the simulator (`--auton MY_AUTON`, Tab in the visualizer) and
+on the robot. The sim runs exactly the same list as the robot.
+
+## Where things are
+
+```
+core/    pure control logic (odometry, Ramsete, PID, tuning numbers); runs on robot AND sim
+  src/autons.rs   <- your autons + which one runs
+  src/config.rs   tuning numbers (gains, limits, geometry)
+robot/   vexide program for the brain
+  src/config.rs   ports, motor directions, gearsets
+  src/robot.rs    driver control + competition modes
+sim/     host-only simulator and visualizer (never built for the brain)
+SIM_AUDIT.md      notes on the sim and measured drivetrain numbers
 ```
 
-> See our [Building & Uploading tutorial](https://vexide.dev/docs/building-uploading/) for more information.
+## Setup
 
-## Getting Started (Windows)
-
-Follow the instructions [here](https://www.rust-lang.org/tools/install) to install `rustup`.
-
-Run the following commands in Powershell to set up your PC for development on Windows.
-
-- Switch to the `nightly` rust toolchain and add the `rust-src` component:
-
-  ```console
-  rustup default nightly
-  rustup component add rust-src
-  ```
-
-- Install cargo-v5:
-
-  ```console
-  cargo install cargo-v5
-  ```
-
-## Getting Started (macOS)
-
-Follow the instructions [here](https://www.rust-lang.org/tools/install) to install `rustup` on your Mac.
-
-Run the following commands in a terminal window to setup development with vexide.
-
-- Open a terminal and configure `rustup` to build for the V5's platform target:
-
-- Switch to the `nightly` rust toolchain and add the `rust-src` component:
-
-  ```console
-  rustup default nightly
-  rustup component add rust-src
-  ```
-
-- Install cargo-v5:
-
-  ```console
-  cargo install cargo-v5
-  ```
-
-## Getting Started (NixOS)
-
-The Nix flake includes a devshell with every tool you need for building and uploading vexide projects.
-
-There is a `.envrc` file for Nix + Direnv users.
-
-## Getting Started (Debian/Ubuntu Linux)
-
-Follow the instructions [here](https://www.rust-lang.org/tools/install) to install `rustup`. You may also prefer to install it from your system package manager or by other means. Instructions on that can be found [here](https://rust-lang.github.io/rustup/installation/other.html).
-
-Run the following terminal commands to set up development on Debian or Ubuntu.
-
-- Switch to the `nightly` rust toolchain and add the `rust-src` component:
-
-  ```console
-  rustup default nightly
-  rustup component add rust-src
-  ```
-
-- Install cargo-v5:
-
-  ```console
-  cargo install cargo-v5
-  ```
-
-## Getting Started (Fedora Linux)
-
-Run the following terminal commands to set up your PC for development on Fedora.
-
-- Install Rust:
-
-  ```console
-  sudo dnf install rustup
-  rustup-init -y --default-toolchain nightly
-  ```
-
-- Close and reopen the terminal, and finish installing vexide:
-
-  ```console
-  rustup component add rust-src
-  cargo install cargo-v5
-  ```
-
-## Learn
-
-[Check out the documentation](https://vexide.dev/docs/) on the official vexide website for walkthrough-style guides and other helpful learning resources!
-
-An [API reference](https://docs.rs/vexide) is also provided by docs.rs.
-
-## Development
-
-### Compiling and uploading to a VEX V5 robot
-
-Use the cargo-v5 terminal utility to build and upload this vexide project.
-
-```console
-cargo v5 build
-```
-
-Use a USB cable to connect to your robot brain or to your controller before using the `upload` subcommand to build and upload the project. Make sure to specify a program slot.
-
-```console
-cargo v5 upload
-```
-
-### Viewing program output
-
-You can view panic messages and calls to `println!()` using the terminal.
-Use a USB cable to connect to your robot brain or controller, then start the terminal:
-
-```console
-cargo v5 terminal
-```
+Install `rustup`, then: `rustup default nightly && rustup component add rust-src && cargo install cargo-v5`.
+(Nix users: `flake.nix` + `.envrc`.) Upload settings (slot, icon) are in `robot/Cargo.toml`.
+`CALIB_*` routines (drivetrain calibration) are described in `robot/src/calib.rs`.

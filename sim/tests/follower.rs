@@ -1,5 +1,7 @@
 //! The Ramsete follower and final corrector against the sim physics (see the diagnosis in
-//! SIM_AUDIT.md and `cargo run -p sim --example diagnose`). Each test pins one fix.
+//! SIM_AUDIT.md and `cargo run -p sim --example diagnose`). Each test pins one fix, on the fixed
+//! `Params::test_plant()` it was written against (not the measured `sim_params.json`; how the
+//! controller does on the measured plant is in SIM_AUDIT.md section 18).
 
 use sim::trace::Row;
 use sim::{Options, Params, Sim};
@@ -70,7 +72,7 @@ fn go(p: Params, mv: Move, gains: Gains) -> Result {
 
 #[test]
 fn curve_lands_on_target_once_feedforward_matches_the_drive() {
-    let p = Params::load_default().unwrap();
+    let p = Params::test_plant().unwrap();
     let r = go(p.clone(), CURVE, measured(&p));
     assert!(r.err_in() < 0.5 && r.err_deg().abs() < 2.0, "ended {:.2} in, {:.1} deg off", r.err_in(), r.err_deg());
     assert!(r.max_track_in() < 1.0, "max tracking error {:.2} in", r.max_track_in());
@@ -80,7 +82,7 @@ fn curve_lands_on_target_once_feedforward_matches_the_drive() {
 fn reference_waits_for_a_robot_slower_than_its_model() {
     // The drive is 30% slower per volt than the controller thinks. On a plain clock the
     // reference would finish while the robot is still inches behind.
-    let mut p = Params::load_default().unwrap();
+    let mut p = Params::test_plant().unwrap();
     let gains = measured(&p);
     p.linear.kV.value *= 1.3;
     let r = go(p, STRAIGHT, gains);
@@ -89,7 +91,7 @@ fn reference_waits_for_a_robot_slower_than_its_model() {
 
 #[test]
 fn feedforward_lead_cancels_motor_lag_overshoot() {
-    let p = Params::load_default().unwrap();
+    let p = Params::test_plant().unwrap();
     assert!(p.motor.tau_s.value > 0.0, "the params have a motor lag to cancel");
     let with = go(p.clone(), STRAIGHT, measured(&p));
     let without = go(p.clone(), STRAIGHT, Gains { lag_s: 0.0, ..measured(&p) });
@@ -108,17 +110,20 @@ fn corrector_converges_from_every_side_without_false_stalls() {
                 y: target.y + 6.0 * bearing.cos(),
                 theta: target.theta + f64::to_radians(dh),
             };
-            let r = run(Params::load_default().unwrap(), start, target, async move |bot| {
-                corrector::run(&mut bot.drive, &bot.loc, &bot.console, target).await;
-            });
-            let at = format!("from ({:.1}, {:.1}, {:.0} deg)", start.x, start.y, start.theta.to_degrees());
-            assert!(
-                r.err_in() < CORRECT_POS_TOL_IN && r.err_deg().abs() < CORRECT_HEADING_TOL_DEG,
-                "{at}: ended {:.2} in, {:.1} deg off",
-                r.err_in(),
-                r.err_deg()
-            );
-            assert!(r.log.iter().any(|l| l.contains("Settled")), "{at}: {:?}", r.log.last());
+            // The fixed test plant, and the measured one (which coasts after `stop()`).
+            for (plant, p) in [("test plant", Params::test_plant().unwrap()), ("measured", Params::load_default().unwrap())] {
+                let r = run(p, start, target, async move |bot| {
+                    corrector::run(&mut bot.drive, &bot.loc, &bot.console, target).await;
+                });
+                let at = format!("{plant} from ({:.1}, {:.1}, {:.0} deg)", start.x, start.y, start.theta.to_degrees());
+                assert!(
+                    r.err_in() < CORRECT_POS_TOL_IN && r.err_deg().abs() < CORRECT_HEADING_TOL_DEG,
+                    "{at}: ended {:.2} in, {:.1} deg off",
+                    r.err_in(),
+                    r.err_deg()
+                );
+                assert!(r.log.iter().any(|l| l.contains("Settled")), "{at}: {:?}", r.log.last());
+            }
         }
     }
 }

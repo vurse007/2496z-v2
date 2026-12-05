@@ -155,18 +155,30 @@ fn calib_summary_flags_bad_fits_and_never_invents_values() {
 
 #[test]
 fn calib_print_lane_keeps_straight_tests_in_10_ft() {
-    use crate::auton::calib::{LANE_IN, LANE_MARGIN_IN, Profile, ROBOT_LENGTH_IN, Test, Travel};
+    use crate::auton::calib::{
+        LANE_IN, LANE_MARGIN_IN, LANE_MID_IN, PRINT_PLAN, PrintStep, Profile, ROBOT_LENGTH_IN, Test, Travel,
+    };
     assert!(LANE_MARGIN_IN * 2.0 + ROBOT_LENGTH_IN + LANE_IN <= 120.0);
     let lane = Profile::PRINT.travel;
-    // Forward tests cut at the far end of the lane, wherever they started.
-    assert!(!lane.cut(Test::RampFwd, 50.0, LANE_IN - 1.0));
-    assert!(lane.cut(Test::StepFwd, 10.0, LANE_IN));
-    // Reverse tests cut back at the start line, not after a fixed distance.
-    assert!(!lane.cut(Test::RampRev, -50.0, 1.0));
-    assert!(lane.cut(Test::StepRev, -5.0, 0.0));
+    // Facing down the lane: forward tests cut at the far end, reverse tests at the start.
+    assert!(!lane.cut(Test::RampFwd, 50.0, LANE_IN - 1.0, false));
+    assert!(lane.cut(Test::StepFwd, 10.0, LANE_IN, false));
+    assert!(!lane.cut(Test::RampRev, -50.0, 1.0, false));
+    assert!(lane.cut(Test::StepRev, -5.0, 0.0, false));
+    // Facing back up the lane it's the other way round.
+    assert!(lane.cut(Test::RampRev, -60.0, LANE_IN, true));
+    assert!(!lane.cut(Test::RampRev, -59.0, LANE_IN - 1.0, true));
+    assert!(lane.cut(Test::StepFwd, 60.0, 0.0, true));
+    assert!(!lane.cut(Test::StepFwd, 59.0, 1.0, true));
     // In-place tests never cut on travel.
-    assert!(!lane.cut(Test::Spin, 500.0, 500.0));
+    assert!(!lane.cut(Test::Spin, 500.0, 500.0, false));
     // CALIB_ALL / single tests keep their per-test 6 ft cut.
     assert_eq!(Profile::FIELD.travel, Travel::PerTest(72.0));
-    assert!(Profile::FIELD.travel.cut(Test::RampRev, -72.0, -200.0));
+    assert!(Profile::FIELD.travel.cut(Test::RampRev, -72.0, -200.0, false));
+    // The plan: every test once facing down the lane, the straight ones again facing back,
+    // in-place tests at the lane middle, and it ends at the start facing down for the validation.
+    let runs = |back: bool| PRINT_PLAN.iter().filter(|s| matches!(s, PrintStep::Run { back: b, .. } if *b == back)).count();
+    assert_eq!((runs(false), runs(true)), (7, 4));
+    assert!(PRINT_PLAN.contains(&PrintStep::Go { lane_in: LANE_MID_IN, back: false }));
+    assert!(PRINT_PLAN.ends_with(&[PrintStep::Go { lane_in: 0.0, back: true }, PrintStep::Face { back: false }, PrintStep::Validate]));
 }
